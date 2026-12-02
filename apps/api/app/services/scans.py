@@ -8,11 +8,11 @@ the race (its scan was superseded) gets `StaleScan` and writes nothing.
 
 import uuid
 from collections.abc import Iterator, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import DateTime, and_, delete, func, or_, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
@@ -104,10 +104,35 @@ class ScanResult(BaseModel):
 # --- helpers ---------------------------------------------------------------------------------
 
 
+def _is_pg(db: Session) -> bool:
+    return db.get_bind().dialect.name == "postgresql"
+
+
 def _insert(db: Session, model: type):
     """Dialect-specific INSERT (ON CONFLICT lives there): Postgres in prod, SQLite in tests."""
-    is_pg = db.get_bind().dialect.name == "postgresql"
-    return (postgresql.insert if is_pg else sqlite.insert)(model)
+    return (postgresql.insert if _is_pg(db) else sqlite.insert)(model)
+
+
+# Every timestamp that decides liveness comes from the DATABASE clock, never from Python. The API
+# and the workers run on different hosts whose clocks drift; a heartbeat written with one clock
+# and judged with another would make a live scan look dead (or a dead one look alive). One clock,
+# one writer-and-judge. Postgres: clock_timestamp() (real "now", unlike now() it does not freeze at
+# the start of a long transaction). SQLite (unit tests only): datetime('now').
+# tests/test_scans_service.py has an AST test that keeps Python clocks out of this module.
+
+
+def _db_now(db: Session):
+    if _is_pg(db):
+        return func.clock_timestamp(type_=DateTime(timezone=True))
+    return func.datetime("now", type_=DateTime(timezone=True))
+
+
+def _db_ago(db: Session, delta: timedelta):
+    """The DB clock minus `delta`, as a SQL expression."""
+    if _is_pg(db):
+        return func.clock_timestamp(type_=DateTime(timezone=True)) - delta
+    modifier = f"-{int(delta.total_seconds())} seconds"
+    return func.datetime("now", modifier, type_=DateTime(timezone=True))
 
 
 def _chunks(items: Sequence[Any], size: int = CHUNK) -> Iterator[Sequence[Any]]:
@@ -123,9 +148,7 @@ def _lock_current_scan_id(db: Session, repo_id: uuid.UUID) -> uuid.UUID | None:
 # --- lifecycle -------------------------------------------------------------------------------
 
 
-def claim_scan(
-    db: Session, repo_id: uuid.UUID, *, now: datetime | None = None
-) -> uuid.UUID | None:
+def claim_scan(db: Session, repo_id: uuid.UUID) -> uuid.UUID | None:
     """Atomically take ownership of the repo for a NEW scan. Called by the API before enqueueing.
 
     Returns the new scan_id (pass it to the Celery task), or None if a live scan owns the repo
@@ -134,7 +157,6 @@ def claim_scan(
     than RUNNING_STALE_AFTER. How long a scan has been running does not matter, only whether it is
     still beating. One UPDATE, so two concurrent POSTs cannot both win.
     """
-    now = now or datetime.now(UTC)
     new_scan_id = uuid.uuid4()
     last_alive = func.coalesce(Repo.scan_heartbeat_at, Repo.scan_started_at)
     res = db.execute(
@@ -146,11 +168,11 @@ def claim_scan(
                 Repo.status.in_([RepoStatus.DONE.value, RepoStatus.ERROR.value]),
                 and_(
                     Repo.status == RepoStatus.QUEUED.value,
-                    last_alive < now - QUEUED_STALE_AFTER,
+                    last_alive < _db_ago(db, QUEUED_STALE_AFTER),
                 ),
                 and_(
                     Repo.status.in_([RepoStatus.CLONING.value, RepoStatus.ANALYZING.value]),
-                    last_alive < now - RUNNING_STALE_AFTER,
+                    last_alive < _db_ago(db, RUNNING_STALE_AFTER),
                 ),
             ),
         )
@@ -159,8 +181,8 @@ def claim_scan(
             status=RepoStatus.QUEUED.value,
             error=None,
             error_code=None,
-            scan_started_at=now,
-            scan_heartbeat_at=now,
+            scan_started_at=_db_now(db),
+            scan_heartbeat_at=_db_now(db),
             scan_finished_at=None,
         )
         .execution_options(synchronize_session=False)
@@ -170,18 +192,13 @@ def claim_scan(
 
 
 def advance_stage(
-    db: Session,
-    repo_id: uuid.UUID,
-    scan_id: uuid.UUID,
-    stage: RepoStatus,
-    *,
-    now: datetime | None = None,
+    db: Session, repo_id: uuid.UUID, scan_id: uuid.UUID, stage: RepoStatus
 ) -> None:
     """Move a scan we own to cloning/analyzing and beat. The task calls it BEFORE each container."""
     res = db.execute(
         update(Repo)
         .where(Repo.id == repo_id, Repo.scan_id == scan_id)
-        .values(status=stage.value, scan_heartbeat_at=now or datetime.now(UTC))
+        .values(status=stage.value, scan_heartbeat_at=_db_now(db))
         .execution_options(synchronize_session=False)
     )
     db.commit()
@@ -189,9 +206,7 @@ def advance_stage(
         raise StaleScan(repo_id, scan_id)
 
 
-def heartbeat(
-    db: Session, repo_id: uuid.UUID, scan_id: uuid.UUID, *, now: datetime | None = None
-) -> bool:
+def heartbeat(db: Session, repo_id: uuid.UUID, scan_id: uuid.UUID) -> bool:
     """Prove the scan is alive. The task calls it every <= 30 s while it waits on a container.
 
     Returns False if the scan has been superseded: the task must then kill its containers and stop.
@@ -199,7 +214,7 @@ def heartbeat(
     res = db.execute(
         update(Repo)
         .where(Repo.id == repo_id, Repo.scan_id == scan_id)
-        .values(scan_heartbeat_at=now or datetime.now(UTC))
+        .values(scan_heartbeat_at=_db_now(db))
         .execution_options(synchronize_session=False)
     )
     db.commit()
@@ -217,7 +232,7 @@ def fail_scan(
             status=RepoStatus.ERROR.value,
             error_code=code.value,
             error=message,
-            scan_finished_at=func.now(),
+            scan_finished_at=_db_now(db),
         )
         .execution_options(synchronize_session=False)
     )
@@ -284,7 +299,7 @@ def persist_scan(db: Session, repo_id: uuid.UUID, scan_id: uuid.UUID, result: Sc
                 warnings=list(result.warnings),
                 file_count=len(result.files),
                 total_bytes=result.total_bytes,
-                scan_finished_at=func.now(),
+                scan_finished_at=_db_now(db),
             )
             .execution_options(synchronize_session=False)
         )

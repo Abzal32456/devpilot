@@ -205,3 +205,40 @@ def test_cascade_delete_on_postgres(pg, pg_repo):
     assert count(Repo, Repo.id) == 0
     assert count(File, File.repo_id) == 0
     assert count(LanguageStat, LanguageStat.repo_id) == 0
+
+
+def test_db_clock_skew_cannot_hijack_a_live_scan_on_postgres(pg, pg_repo, monkeypatch):
+    """Real clock_timestamp(): a host clock +10 / -10 min changes nothing about who is alive."""
+    import time
+    from datetime import datetime, timedelta
+
+    from sqlalchemy import update
+
+    from app.models import RepoStatus
+    from app.services import scans
+
+    real_time, real_datetime = time.time, datetime
+    skew = {"d": timedelta(0)}
+
+    class Skewed(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.now(tz) + skew["d"]
+
+    monkeypatch.setattr(scans, "datetime", Skewed, raising=False)
+    monkeypatch.setattr(time, "time", lambda: real_time() + skew["d"].total_seconds())
+
+    first = scans.claim_scan(pg, pg_repo.id)
+    scans.advance_stage(pg, pg_repo.id, first, RepoStatus.ANALYZING)
+    for minutes in (+10, -10):
+        skew["d"] = timedelta(minutes=minutes)
+        assert scans.claim_scan(pg, pg_repo.id) is None, f"host clock {minutes:+d} min"
+        assert scans.heartbeat(pg, pg_repo.id, first) is True
+
+    # and a really dead scan is still taken over, whatever this host's clock says
+    pg.execute(
+        update(Repo)
+        .where(Repo.id == pg_repo.id)
+        .values(scan_heartbeat_at=scans._db_ago(pg, scans.RUNNING_STALE_AFTER + timedelta(minutes=1)))
+    )
+    assert scans.claim_scan(pg, pg_repo.id) not in (None, first)

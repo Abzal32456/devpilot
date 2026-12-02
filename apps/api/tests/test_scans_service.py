@@ -1,12 +1,15 @@
 """Scan lifecycle (claim -> stage -> persist/fail) on SQLite. Real-dialect ON CONFLICT is covered
 in test_migrations.py against Postgres."""
 
+import ast
+import time
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.models import Dependency, ErrorCode, File, LanguageStat, Repo, RepoStatus
 from app.services import scans
@@ -28,13 +31,20 @@ from app.services.scans import (
 MIN = timedelta(minutes=1)
 
 
-def ago(delta: timedelta) -> datetime:
-    return datetime.now(UTC) - delta
+def age(db, repo, delta: timedelta, *, heartbeat_only: bool = False) -> None:
+    """Make the scan look `delta` old, on the DATABASE clock (the one the service judges by)."""
+    stamp = scans._db_ago(db, delta)
+    values = {"scan_heartbeat_at": stamp}
+    if not heartbeat_only:
+        values["scan_started_at"] = stamp
+    db.execute(update(Repo).where(Repo.id == repo.id).values(**values))
+    db.commit()
 
 
 def dead_scan_then_new_claim(db, repo):
     """A queued scan nobody picked up for longer than the queue TTL, then a takeover by a new POST."""
-    old = claim_scan(db, repo.id, now=ago(QUEUED_STALE_AFTER + MIN))
+    old = claim_scan(db, repo.id)
+    age(db, repo, QUEUED_STALE_AFTER + MIN)
     new = claim_scan(db, repo.id)
     assert old is not None and new is not None
     return old, new
@@ -90,20 +100,23 @@ def test_claim_is_refused_while_a_fresh_scan_is_in_flight(db, repo):
 
 def test_queued_scan_in_a_clogged_queue_is_not_stolen(db, repo):
     """The reported defect: a long wait in the queue must not make a live scan claimable."""
-    first = claim_scan(db, repo.id, now=ago(QUEUED_STALE_AFTER - 5 * MIN))  # waiting ~55 min
+    first = claim_scan(db, repo.id)
+    age(db, repo, QUEUED_STALE_AFTER - 5 * MIN)  # waiting ~55 min
     assert claim_scan(db, repo.id) is None
     assert reload(db, repo).scan_id == first
 
 
 def test_queued_scan_past_the_queue_ttl_is_dead_and_claimable(db, repo):
-    first = claim_scan(db, repo.id, now=ago(QUEUED_STALE_AFTER + MIN))
+    first = claim_scan(db, repo.id)
+    age(db, repo, QUEUED_STALE_AFTER + MIN)
     second = claim_scan(db, repo.id)
     assert second is not None and second != first
 
 
 def test_running_scan_with_a_fresh_heartbeat_is_never_stolen_however_old(db, repo):
-    first = claim_scan(db, repo.id, now=ago(timedelta(hours=3)))  # started 3 h ago
-    advance_stage(db, repo.id, first, RepoStatus.CLONING, now=ago(MIN))  # but it is beating
+    first = claim_scan(db, repo.id)
+    age(db, repo, timedelta(hours=3))  # started 3 h ago
+    advance_stage(db, repo.id, first, RepoStatus.CLONING)  # but it is beating
     assert claim_scan(db, repo.id) is None
     assert reload(db, repo).scan_id == first
 
@@ -111,7 +124,8 @@ def test_running_scan_with_a_fresh_heartbeat_is_never_stolen_however_old(db, rep
 @pytest.mark.parametrize("stage", [RepoStatus.CLONING, RepoStatus.ANALYZING])
 def test_running_scan_with_a_stale_heartbeat_is_dead_and_claimable(db, repo, stage):
     first = claim_scan(db, repo.id)
-    advance_stage(db, repo.id, first, stage, now=ago(RUNNING_STALE_AFTER + MIN))
+    advance_stage(db, repo.id, first, stage)
+    age(db, repo, RUNNING_STALE_AFTER + MIN, heartbeat_only=True)
     second = claim_scan(db, repo.id)
     assert second is not None and second != first
     # the dead scan, if its worker wakes up later, is shut out everywhere
@@ -123,7 +137,8 @@ def test_running_scan_with_a_stale_heartbeat_is_dead_and_claimable(db, repo, sta
 
 
 def test_advance_stage_beats(db, repo):
-    first = claim_scan(db, repo.id, now=ago(10 * MIN))
+    first = claim_scan(db, repo.id)
+    age(db, repo, 10 * MIN)
     before = reload(db, repo).scan_heartbeat_at
     advance_stage(db, repo.id, first, RepoStatus.CLONING)
     assert reload(db, repo).scan_heartbeat_at > before
@@ -131,7 +146,8 @@ def test_advance_stage_beats(db, repo):
 
 def test_heartbeat_keeps_a_scan_alive(db, repo):
     first = claim_scan(db, repo.id)
-    advance_stage(db, repo.id, first, RepoStatus.ANALYZING, now=ago(RUNNING_STALE_AFTER + MIN))
+    advance_stage(db, repo.id, first, RepoStatus.ANALYZING)
+    age(db, repo, RUNNING_STALE_AFTER + MIN, heartbeat_only=True)
     assert heartbeat(db, repo.id, first) is True  # worker is alive after all
     assert claim_scan(db, repo.id) is None
 
@@ -160,6 +176,83 @@ def test_claim_clears_previous_error(db, repo):
     claim_scan(db, repo.id)
     r = reload(db, repo)
     assert (r.status, r.error, r.error_code) == ("queued", None, None)
+
+
+# --- the DB clock is the only clock ---------------------------------------------------------
+
+
+@pytest.fixture
+def host_clock(monkeypatch):
+    """Lets a test move THIS host's clock: datetime.now()/utcnow() as seen by the scans module and
+    time.time(). `set(minutes)` can be called repeatedly to model API and worker hosts that disagree."""
+    real_datetime, real_time = datetime, time.time
+    state = {"skew": timedelta(0)}
+
+    class SkewedDatetime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.now(tz) + state["skew"]
+
+        @classmethod
+        def utcnow(cls):
+            return real_datetime.utcnow() + state["skew"]
+
+    # raising=False: once the module has no `datetime` name this is a no-op, which is the point
+    monkeypatch.setattr(scans, "datetime", SkewedDatetime, raising=False)
+    monkeypatch.setattr(time, "time", lambda: real_time() + state["skew"].total_seconds())
+
+    def set_skew(minutes: int) -> None:
+        state["skew"] = timedelta(minutes=minutes)
+
+    return set_skew
+
+
+@pytest.mark.parametrize(
+    ("heartbeat_host", "claim_host"),
+    [(0, +10), (0, -10), (-10, 0), (+10, 0), (-10, +10)],
+    ids=["claimer+10", "claimer-10", "worker-10", "worker+10", "worker-10/claimer+10"],
+)
+def test_host_clock_skew_does_not_make_a_live_scan_claimable(
+    db, repo, host_clock, heartbeat_host, claim_host
+):
+    """Worker and API disagree by up to 20 minutes about the time. The scan IS beating, so no
+    takeover: all timestamps are from the database clock, the hosts' clocks are irrelevant."""
+    host_clock(heartbeat_host)
+    first = claim_scan(db, repo.id)
+    advance_stage(db, repo.id, first, RepoStatus.ANALYZING)
+    assert heartbeat(db, repo.id, first) is True
+
+    host_clock(claim_host)
+    assert claim_scan(db, repo.id) is None
+    assert reload(db, repo).scan_id == first
+
+
+@pytest.mark.parametrize("claim_host", [+10, -10])
+def test_host_clock_skew_does_not_keep_a_dead_scan_alive(db, repo, host_clock, claim_host):
+    first = claim_scan(db, repo.id)
+    advance_stage(db, repo.id, first, RepoStatus.ANALYZING)
+    age(db, repo, RUNNING_STALE_AFTER + MIN, heartbeat_only=True)
+    host_clock(claim_host)
+    assert claim_scan(db, repo.id) not in (None, first)
+
+
+def test_scans_module_never_reads_a_python_clock():
+    """Structural guard behind the tests above: no datetime.now()/time.time() in scans.py at all."""
+    tree = ast.parse(Path(scans.__file__).read_text(encoding="utf-8"))
+    clock_calls = {"now", "utcnow", "today", "time", "monotonic", "time_ns", "perf_counter"}
+    offenders = [
+        f"line {n.lineno}: {ast.unparse(n.func)}"
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr in clock_calls
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id in {"datetime", "date", "time"}
+    ]
+    imports_time = any(
+        isinstance(n, ast.Import) and any(a.name == "time" for a in n.names) for n in ast.walk(tree)
+    )
+    assert not offenders and not imports_time, offenders
 
 
 # --- stage / fail ----------------------------------------------------------------------------

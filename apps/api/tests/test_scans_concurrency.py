@@ -13,13 +13,13 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, delete, func, select, text, update
+from sqlalchemy import DateTime, create_engine, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -153,6 +153,11 @@ def test_parallel_claims_have_exactly_one_winner(engine, repo_id):
         assert repo.scan_id == winners[0] and repo.status == "queued"
 
 
+def db_clock_ago(delta: timedelta = timedelta(0)):
+    """Heartbeat values come from the DATABASE clock, like the service's own (see scans._db_now)."""
+    return func.clock_timestamp(type_=DateTime(timezone=True)) - delta
+
+
 def stale_looking_scan(engine, repo_id) -> uuid.UUID:
     """A running scan whose last heartbeat is older than the threshold: claimable on paper."""
     scan_id = uuid.uuid4()
@@ -161,7 +166,7 @@ def stale_looking_scan(engine, repo_id) -> uuid.UUID:
         repo_id,
         scan_id=scan_id,
         status=RepoStatus.ANALYZING.value,
-        scan_heartbeat_at=datetime.now(UTC) - RUNNING_STALE_AFTER - timedelta(minutes=1),
+        scan_heartbeat_at=db_clock_ago(RUNNING_STALE_AFTER + timedelta(minutes=1)),
     )
     return scan_id
 
@@ -196,7 +201,7 @@ def test_claim_waits_for_a_heartbeat_and_then_does_not_steal_the_live_scan(engin
     re-check against the fresh heartbeat and back off. This is the whole point of the heartbeat."""
     old = stale_looking_scan(engine, repo_id)
     kind, result = claim_behind_a_row_lock(
-        engine, repo_id, {"scan_heartbeat_at": datetime.now(UTC)}
+        engine, repo_id, {"scan_heartbeat_at": db_clock_ago()}
     )
     assert (kind, result) == ("ok", None)
     repo = read_repo(engine, repo_id)
@@ -220,7 +225,7 @@ def test_claim_vs_persist_race_keeps_the_data_consistent(engine, repo_id, capfd)
             repo_id,
             scan_id=scan_a,
             status=RepoStatus.ANALYZING.value,
-            scan_heartbeat_at=datetime.now(UTC) - RUNNING_STALE_AFTER - timedelta(minutes=1),
+            scan_heartbeat_at=db_clock_ago(RUNNING_STALE_AFTER + timedelta(minutes=1)),
             file_count=None,
         )
 
