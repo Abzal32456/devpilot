@@ -1,0 +1,13 @@
+[project]
+name = "devpilot-analyzer"
+version = "0.1.0"
+description = "DevPilot analysis library: tree-sitter parsing, dependency graph, static analysis (Phase 3+)"
+requires-python = ">=3.11,<3.12"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/devpilot_analyzer"]

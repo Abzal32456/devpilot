@@ -1,0 +1,61 @@
+import { jwtVerify } from "jose";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const SECRET = "test-secret-that-is-definitely-32-chars-long";
+
+const authMock = vi.fn();
+vi.mock("@/auth", () => ({ auth: () => authMock() }));
+
+import { ApiError, apiFetch } from "@/lib/api";
+
+const session = {
+  user: { githubId: "42", login: "octocat", name: "Octo", email: "o@x.dev", image: null },
+};
+
+describe("apiFetch", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    process.env.AUTH_JWT_SECRET = SECRET;
+    process.env.API_URL = "http://api.test";
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it("rejects when there is no session, without calling the API", async () => {
+    authMock.mockResolvedValue(null);
+    await expect(apiFetch("/me")).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("calls the API with a verifiable bearer token", async () => {
+    authMock.mockResolvedValue(session);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ id: "u1" }), { status: 200 }));
+
+    const result = await apiFetch<{ id: string }>("/me");
+
+    expect(result).toEqual({ id: "u1" });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://api.test/me");
+    const bearer = (init.headers as Record<string, string>).Authorization;
+    expect(bearer).toMatch(/^Bearer /);
+    const { payload } = await jwtVerify(
+      bearer.replace("Bearer ", ""),
+      new TextEncoder().encode(SECRET),
+    );
+    expect(payload.sub).toBe("42");
+    expect(payload.login).toBe("octocat");
+  });
+
+  it("turns non-2xx responses into ApiError", async () => {
+    authMock.mockResolvedValue(session);
+    fetchMock.mockResolvedValue(new Response("nope", { status: 503 }));
+    const err: unknown = await apiFetch("/me").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(503);
+  });
+});

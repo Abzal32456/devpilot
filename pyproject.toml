@@ -1,0 +1,34 @@
+# uv workspace root. Not a package itself — it only ties api + analyzer together.
+[project]
+name = "devpilot-workspace"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"
+dependencies = ["devpilot-api", "devpilot-analyzer"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["apps/api", "packages/analyzer"]
+
+[tool.uv.sources]
+devpilot-api = { workspace = true }
+devpilot-analyzer = { workspace = true }
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.6"]
+
+[tool.pytest.ini_options]
+testpaths = ["apps/api/tests", "packages/analyzer/tests"]
+addopts = "-ra --import-mode=importlib"
+markers = ["integration: requires a running Postgres (docker compose up postgres)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "devpilot_analyzer"]

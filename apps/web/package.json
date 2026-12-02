@@ -1,0 +1,36 @@
+{
+  "name": "@devpilot/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@devpilot/shared-types": "workspace:^",
+    "@radix-ui/react-slot": "^1.5.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "jose": "^6.2.19",
+    "lucide-react": "^1.86.0",
+    "next": "15",
+    "next-auth": "5.0.0-beta.32",
+    "react": "19",
+    "react-dom": "19",
+    "tailwind-merge": "^3.7.3",
+    "tailwindcss-animate": "^1.0.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.34",
+    "tailwindcss": "3",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

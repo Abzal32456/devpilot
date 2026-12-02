@@ -1,0 +1,20 @@
+{
+  "name": "devpilot",
+  "private": true,
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev:infra": "docker compose -f infra/docker-compose.yml up -d postgres redis",
+    "dev:api": "uv run --directory apps/api uvicorn app.main:app --reload --port 8000",
+    "dev:web": "pnpm --filter @devpilot/web dev",
+    "up:app": "docker compose --env-file .env -f infra/docker-compose.yml --profile app up --build",
+    "migrate": "uv run --directory apps/api alembic upgrade head",
+    "migration:new": "uv run --directory apps/api alembic revision --autogenerate -m",
+    "gen:types": "uv run --directory apps/api python scripts/export_openapi.py && pnpm --filter @devpilot/shared-types generate",
+    "test:api": "uv run pytest",
+    "test:web": "pnpm --filter @devpilot/web test",
+    "typecheck": "pnpm --filter @devpilot/web typecheck"
+  }
+}
