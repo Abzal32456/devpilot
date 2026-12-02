@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # apps/api/app/core/config.py -> repo root
@@ -28,6 +28,17 @@ class Settings(BaseSettings):
     auth_jwt_audience: str = "devpilot-api"
 
     cors_origins: list[str] = ["http://localhost:3000"]
+
+    # Optional GitHub token used ONLY by the worker's best-effort repo-size preflight (higher API
+    # rate limit). Empty -> unauthenticated. Never passed into sandbox containers.
+    github_preflight_token: SecretStr | None = None
+
+    @field_validator("github_preflight_token", mode="before")
+    @classmethod
+    def _blank_token_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @model_validator(mode="after")
     def _reject_dev_secret_outside_dev(self) -> "Settings":
