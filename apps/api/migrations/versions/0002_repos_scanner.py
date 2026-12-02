@@ -38,6 +38,7 @@ def upgrade() -> None:
         sa.Column("file_count", sa.Integer(), nullable=True),
         sa.Column("total_bytes", sa.BigInteger(), nullable=True),
         sa.Column("scan_started_at", TS, nullable=True),
+        sa.Column("scan_heartbeat_at", TS, nullable=True),
         sa.Column("scan_finished_at", TS, nullable=True),
         sa.Column("created_at", TS, server_default=sa.func.now(), nullable=False),
         sa.Column("updated_at", TS, server_default=sa.func.now(), nullable=False),
@@ -79,7 +80,8 @@ def upgrade() -> None:
         sa.CheckConstraint("length(path) <= 1024", name=op.f("ck_files_path_len")),
     )
     op.create_index("ix_files_repo_id_path", "files", ["repo_id", "path"])
-    op.create_index("ix_files_repo_id_language", "files", ["repo_id", "language"])
+    # Language-filtered, path-ordered pagination: WHERE repo_id=? AND language=? ORDER BY path.
+    op.create_index("ix_files_repo_id_language_path", "files", ["repo_id", "language", "path"])
 
     op.create_table(
         "dependencies",

@@ -104,6 +104,9 @@ class Repo(Base):
     total_bytes: Mapped[int | None] = mapped_column(BigInteger)
 
     scan_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Liveness of the scan that owns the repo: set at claim, refreshed on every stage change and
+    # periodically while a container runs. A scan may be superseded only when this goes stale.
+    scan_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     scan_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -127,7 +130,8 @@ class File(Base):
         CheckConstraint("length(path) <= 1024", name="path_len"),
         # Reads: ordered pagination and lookup by path.
         Index("ix_files_repo_id_path", "repo_id", "path"),
-        Index("ix_files_repo_id_language", "repo_id", "language"),
+        # Language-filtered, path-ordered pagination (also serves plain language filters).
+        Index("ix_files_repo_id_language_path", "repo_id", "language", "path"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, Identity(), primary_key=True)

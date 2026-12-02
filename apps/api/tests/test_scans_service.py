@@ -11,6 +11,8 @@ from sqlalchemy import func, select
 from app.models import Dependency, ErrorCode, File, LanguageStat, Repo, RepoStatus
 from app.services import scans
 from app.services.scans import (
+    QUEUED_STALE_AFTER,
+    RUNNING_STALE_AFTER,
     DepRow,
     FileRow,
     LangRow,
@@ -19,8 +21,23 @@ from app.services.scans import (
     advance_stage,
     claim_scan,
     fail_scan,
+    heartbeat,
     persist_scan,
 )
+
+MIN = timedelta(minutes=1)
+
+
+def ago(delta: timedelta) -> datetime:
+    return datetime.now(UTC) - delta
+
+
+def dead_scan_then_new_claim(db, repo):
+    """A queued scan nobody picked up for longer than the queue TTL, then a takeover by a new POST."""
+    old = claim_scan(db, repo.id, now=ago(QUEUED_STALE_AFTER + MIN))
+    new = claim_scan(db, repo.id)
+    assert old is not None and new is not None
+    return old, new
 
 
 def result(paths, *, deps=(("left-pad", "runtime"),), langs=(("Python", 1),), sha="a") -> ScanResult:
@@ -71,12 +88,60 @@ def test_claim_is_refused_while_a_fresh_scan_is_in_flight(db, repo):
     assert reload(db, repo).scan_id == first
 
 
-@pytest.mark.parametrize("age_minutes, claimable", [(19, False), (21, True)])
-def test_claim_of_a_stuck_scan_depends_on_age(db, repo, age_minutes, claimable):
-    first = claim_scan(db, repo.id, now=datetime.now(UTC) - timedelta(minutes=age_minutes))
-    advance_stage(db, repo.id, first, RepoStatus.CLONING)
+def test_queued_scan_in_a_clogged_queue_is_not_stolen(db, repo):
+    """The reported defect: a long wait in the queue must not make a live scan claimable."""
+    first = claim_scan(db, repo.id, now=ago(QUEUED_STALE_AFTER - 5 * MIN))  # waiting ~55 min
+    assert claim_scan(db, repo.id) is None
+    assert reload(db, repo).scan_id == first
+
+
+def test_queued_scan_past_the_queue_ttl_is_dead_and_claimable(db, repo):
+    first = claim_scan(db, repo.id, now=ago(QUEUED_STALE_AFTER + MIN))
     second = claim_scan(db, repo.id)
-    assert (second is not None) is claimable
+    assert second is not None and second != first
+
+
+def test_running_scan_with_a_fresh_heartbeat_is_never_stolen_however_old(db, repo):
+    first = claim_scan(db, repo.id, now=ago(timedelta(hours=3)))  # started 3 h ago
+    advance_stage(db, repo.id, first, RepoStatus.CLONING, now=ago(MIN))  # but it is beating
+    assert claim_scan(db, repo.id) is None
+    assert reload(db, repo).scan_id == first
+
+
+@pytest.mark.parametrize("stage", [RepoStatus.CLONING, RepoStatus.ANALYZING])
+def test_running_scan_with_a_stale_heartbeat_is_dead_and_claimable(db, repo, stage):
+    first = claim_scan(db, repo.id)
+    advance_stage(db, repo.id, first, stage, now=ago(RUNNING_STALE_AFTER + MIN))
+    second = claim_scan(db, repo.id)
+    assert second is not None and second != first
+    # the dead scan, if its worker wakes up later, is shut out everywhere
+    assert heartbeat(db, repo.id, first) is False
+    with pytest.raises(StaleScan):
+        advance_stage(db, repo.id, first, RepoStatus.ANALYZING)
+    with pytest.raises(StaleScan):
+        persist_scan(db, repo.id, first, result(["x.py"]))
+
+
+def test_advance_stage_beats(db, repo):
+    first = claim_scan(db, repo.id, now=ago(10 * MIN))
+    before = reload(db, repo).scan_heartbeat_at
+    advance_stage(db, repo.id, first, RepoStatus.CLONING)
+    assert reload(db, repo).scan_heartbeat_at > before
+
+
+def test_heartbeat_keeps_a_scan_alive(db, repo):
+    first = claim_scan(db, repo.id)
+    advance_stage(db, repo.id, first, RepoStatus.ANALYZING, now=ago(RUNNING_STALE_AFTER + MIN))
+    assert heartbeat(db, repo.id, first) is True  # worker is alive after all
+    assert claim_scan(db, repo.id) is None
+
+
+def test_heartbeat_by_a_superseded_scan_returns_false_and_changes_nothing(db, repo):
+    old, new = dead_scan_then_new_claim(db, repo)
+    before = reload(db, repo).scan_heartbeat_at
+    assert heartbeat(db, repo.id, old) is False
+    assert reload(db, repo).scan_heartbeat_at == before
+    assert reload(db, repo).scan_id == new
 
 
 @pytest.mark.parametrize("status", [RepoStatus.DONE, RepoStatus.ERROR])
@@ -109,9 +174,7 @@ def test_advance_stage_moves_the_owned_scan(db, repo):
 
 
 def test_advance_stage_by_a_superseded_scan_raises_and_changes_nothing(db, repo):
-    old = claim_scan(db, repo.id, now=datetime.now(UTC) - timedelta(minutes=30))
-    new = claim_scan(db, repo.id)  # old one was stuck -> superseded
-    assert new is not None
+    old, new = dead_scan_then_new_claim(db, repo)
     with pytest.raises(StaleScan):
         advance_stage(db, repo.id, old, RepoStatus.CLONING)
     r = reload(db, repo)
@@ -131,8 +194,7 @@ def test_fail_scan_records_error_and_keeps_previous_results(db, repo):
 
 
 def test_fail_scan_by_a_superseded_scan_is_ignored(db, repo):
-    old = claim_scan(db, repo.id, now=datetime.now(UTC) - timedelta(minutes=30))
-    new = claim_scan(db, repo.id)
+    old, new = dead_scan_then_new_claim(db, repo)
     assert fail_scan(db, repo.id, old, ErrorCode.TIMEOUT, "late failure") is False
     r = reload(db, repo)
     assert (r.scan_id, r.status, r.error) == (new, "queued", None)
@@ -181,8 +243,7 @@ def test_rescan_replaces_everything_and_loses_nothing(db, repo):
 
 
 def test_persist_by_a_superseded_scan_writes_nothing(db, repo):
-    old = claim_scan(db, repo.id, now=datetime.now(UTC) - timedelta(minutes=30))
-    new = claim_scan(db, repo.id)
+    old, new = dead_scan_then_new_claim(db, repo)
     with pytest.raises(StaleScan):
         persist_scan(db, repo.id, old, result(["x.py"]))
     assert count(db, File) == 0 and count(db, Dependency) == 0

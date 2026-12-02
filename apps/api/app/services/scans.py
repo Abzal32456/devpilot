@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
@@ -29,8 +29,13 @@ from app.models import (
 
 # 8 columns x 2000 rows = 16k bound parameters: well below the Postgres (65535) and SQLite limits.
 CHUNK = 2000
-# A scan that has been in flight longer than this is considered dead and may be superseded.
-STALE_AFTER = timedelta(minutes=20)
+# When may a scan that owns the repo be superseded? Only when it looks dead (judged by heartbeat):
+# - waiting in the queue: no worker has touched it yet, so allow a long wait. This must equal the
+#   Celery `expires` of the task: past it the message is discarded, i.e. the scan really is dead.
+QUEUED_STALE_AFTER = timedelta(minutes=60)
+# - running (cloning/analyzing): the task beats at every stage change and every <= 30 s while a
+#   container runs, so a few missed beats mean the worker died.
+RUNNING_STALE_AFTER = timedelta(minutes=5)
 
 
 class StaleScan(Exception):
@@ -119,20 +124,19 @@ def _lock_current_scan_id(db: Session, repo_id: uuid.UUID) -> uuid.UUID | None:
 
 
 def claim_scan(
-    db: Session,
-    repo_id: uuid.UUID,
-    *,
-    now: datetime | None = None,
-    stale_after: timedelta = STALE_AFTER,
+    db: Session, repo_id: uuid.UUID, *, now: datetime | None = None
 ) -> uuid.UUID | None:
     """Atomically take ownership of the repo for a NEW scan. Called by the API before enqueueing.
 
-    Returns the new scan_id (pass it to the Celery task), or None if a fresh scan is already in
-    flight (the API answers 409). Claimable: never scanned (scan_id IS NULL), finished (done/error),
-    or stuck for longer than `stale_after`. One UPDATE, so two concurrent POSTs cannot both win.
+    Returns the new scan_id (pass it to the Celery task), or None if a live scan owns the repo
+    (the API answers 409). Claimable: never scanned (scan_id IS NULL), finished (done/error), or
+    dead: queued with no worker pick-up for QUEUED_STALE_AFTER, or running with a heartbeat older
+    than RUNNING_STALE_AFTER. How long a scan has been running does not matter, only whether it is
+    still beating. One UPDATE, so two concurrent POSTs cannot both win.
     """
     now = now or datetime.now(UTC)
     new_scan_id = uuid.uuid4()
+    last_alive = func.coalesce(Repo.scan_heartbeat_at, Repo.scan_started_at)
     res = db.execute(
         update(Repo)
         .where(
@@ -140,7 +144,14 @@ def claim_scan(
             or_(
                 Repo.scan_id.is_(None),
                 Repo.status.in_([RepoStatus.DONE.value, RepoStatus.ERROR.value]),
-                Repo.scan_started_at < now - stale_after,
+                and_(
+                    Repo.status == RepoStatus.QUEUED.value,
+                    last_alive < now - QUEUED_STALE_AFTER,
+                ),
+                and_(
+                    Repo.status.in_([RepoStatus.CLONING.value, RepoStatus.ANALYZING.value]),
+                    last_alive < now - RUNNING_STALE_AFTER,
+                ),
             ),
         )
         .values(
@@ -149,6 +160,7 @@ def claim_scan(
             error=None,
             error_code=None,
             scan_started_at=now,
+            scan_heartbeat_at=now,
             scan_finished_at=None,
         )
         .execution_options(synchronize_session=False)
@@ -157,17 +169,41 @@ def claim_scan(
     return new_scan_id if res.rowcount == 1 else None
 
 
-def advance_stage(db: Session, repo_id: uuid.UUID, scan_id: uuid.UUID, stage: RepoStatus) -> None:
-    """Move a scan we own to cloning/analyzing. The task calls it BEFORE starting each container."""
+def advance_stage(
+    db: Session,
+    repo_id: uuid.UUID,
+    scan_id: uuid.UUID,
+    stage: RepoStatus,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Move a scan we own to cloning/analyzing and beat. The task calls it BEFORE each container."""
     res = db.execute(
         update(Repo)
         .where(Repo.id == repo_id, Repo.scan_id == scan_id)
-        .values(status=stage.value)
+        .values(status=stage.value, scan_heartbeat_at=now or datetime.now(UTC))
         .execution_options(synchronize_session=False)
     )
     db.commit()
     if res.rowcount != 1:
         raise StaleScan(repo_id, scan_id)
+
+
+def heartbeat(
+    db: Session, repo_id: uuid.UUID, scan_id: uuid.UUID, *, now: datetime | None = None
+) -> bool:
+    """Prove the scan is alive. The task calls it every <= 30 s while it waits on a container.
+
+    Returns False if the scan has been superseded: the task must then kill its containers and stop.
+    """
+    res = db.execute(
+        update(Repo)
+        .where(Repo.id == repo_id, Repo.scan_id == scan_id)
+        .values(scan_heartbeat_at=now or datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    return res.rowcount == 1
 
 
 def fail_scan(
