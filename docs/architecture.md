@@ -22,13 +22,36 @@ and upserts the user. No Auth.js DB adapter: `users` is the single user table, o
 `read:user user:email` — public repositories only. We do not persist the GitHub access token.
 *Revisit in Phase 2:* private repos need `repo` scope or, preferably, a GitHub App with per-repo installation tokens.
 
-### Sandboxing (Phase 2)
-`network=none` and `git clone` are incompatible, so cloning is two steps:
-1. **Fetch container** — network on, only runs `git clone` (no hooks, no submodules, no LFS), writes to a volume.
-2. **Analysis container** — `network=none`, read-only mount, CPU/RAM/pids limits, non-root, no capabilities.
+### Sandboxing (Phase 2) — implemented in 2.2
+`network=none` and `git clone` are incompatible, so cloning is two steps, in two different containers joined only by a
+per-scan named volume (`devpilot-scan-<scan_id>`, removed after the scan; leftovers are reaped by label after 30 min):
+1. **Cloner** (`infra/docker/clone.sh`) — network on (`devpilot-clone`, icc off). `git clone --depth 1 --single-branch
+   --no-tags` with `GIT_ALLOW_PROTOCOL=https`, `http.followRedirects=false`, `core.hooksPath=/dev/null`,
+   `submodule.recurse=false`; no LFS in the image. Watchdog (`du` every 10 s, then 30 s), post-clone size / file-count
+   checks, symlinks leaving the checkout are deleted. 1 CPU / 512 MB / 5 min.
+2. **Analyzer** (`devpilot_analyzer.scan`) — `network=none`, checkout mounted read-only, never follows symlinks, writes
+   NDJSON to stdout (64 MB cap). 1 CPU / 1 GB / 10 min.
 
-The Celery worker needs to start containers. Mounting `docker.sock` is root-equivalent on the host, so use a
-`docker-socket-proxy` that only allows container create/start/stop/remove.
+Both: UID 1000, `cap_drop ALL`, `no-new-privileges`, read-only rootfs, PID limit, `Init=true` (docker-init, no tini).
+The whole HostConfig is built from constants in `app/services/sandbox.py`; the GitHub token never enters a container.
+
+The worker has **no** `docker.sock`. It talks to a `docker-socket-proxy` over an internal network; the proxy has an
+explicit section allowlist (containers, volumes, info, ping, version; exec/build/images/swarm/secrets/... denied).
+Three timeout layers: shell inside the cloner (280 s) < container wait+kill by the worker (300 s / 600 s) < Celery hard
+limit (1080 s). The reaper age (30 min) is asserted in tests to exceed the sum of all timeouts plus slack.
+
+**All liveness timestamps come from the database clock** (`clock_timestamp()`), never from Python: API and workers are
+different hosts with different clocks. The reaper likewise uses the Docker daemon's own clock.
+
+`SANDBOX_STRICT_HOSTS` (default **1**): the cloner aborts if `host.docker.internal` resolves. Docker Desktop injects that
+name everywhere, so it is relaxed ONLY in `infra/docker-compose.override.yml` (dev); a test forbids it in the base file.
+
+**Residual risks (known, accepted for the MVP):**
+- The cloner has internet access and, on a flat host network, reach to whatever is next to the Docker host (no egress
+  filter).
+- The proxy filters by method and path, not by request body, and creating an exec instance passes (it can never be
+  started). Protection against a privileged container rests only on the constant HostConfig in `sandbox.py`.
+- The proxy itself runs as root inside its image (read-only, all caps dropped, internal network).
 
 ### Python / SQLAlchemy
 Python 3.11, SQLAlchemy 2.0 with the **sync** `psycopg` v3 driver in both API (`def` endpoints) and Celery.

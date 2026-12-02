@@ -33,6 +33,16 @@ class Settings(BaseSettings):
     # rate limit). Empty -> unauthenticated. Never passed into sandbox containers.
     github_preflight_token: SecretStr | None = None
 
+    # --- sandbox (Docker is reached ONLY through the docker-socket-proxy; never a raw socket) ---
+    docker_host: str | None = None  # e.g. tcp://docker-proxy:2375 inside compose
+    sandbox_cloner_image: str = "devpilot-cloner:latest"
+    sandbox_analyzer_image: str = "devpilot-analyzer:latest"
+    sandbox_clone_network: str = "devpilot-clone"
+    # FAIL-SAFE DEFAULT. The clone container aborts if `host.docker.internal` resolves (that name
+    # is the door to services on the Docker host). Docker Desktop injects it into every container,
+    # so on a dev machine it must be switched off, and ONLY in infra/docker-compose.override.yml.
+    sandbox_strict_hosts: bool = True
+
     @field_validator("github_preflight_token", mode="before")
     @classmethod
     def _blank_token_is_none(cls, value: object) -> object:

@@ -89,3 +89,30 @@ def make_token():
         return jwt.encode(payload, secret or settings.auth_jwt_secret, algorithm="HS256")
 
     return _make
+
+
+# --- skips must be LOUD ----------------------------------------------------------------------------
+# A docker-marked test that does not run proves nothing about the sandbox. Without a reachable
+# Docker daemon those tests FAIL (see the `docker_client` fixture in tests/sandbox_real/conftest.py); only
+# ALLOW_SKIP_DOCKER=1 turns that into a skip, and then this banner says the phase is unverified.
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    stats = terminalreporter.stats
+    docker_skipped = [r for r in stats.get("skipped", []) if "docker" in r.keywords]
+    docker_ran = [
+        r for key in ("passed", "failed") for r in stats.get(key, [])
+        if "docker" in r.keywords and r.when == "call"
+    ]
+    pg_skipped = [r for r in stats.get("skipped", []) if "integration" in r.keywords]
+    tr = terminalreporter
+    if docker_skipped:
+        tr.section("DOCKER TESTS WERE SKIPPED", red=True, bold=True)
+        tr.write_line(f"docker-тесты: {len(docker_skipped)} пропущено ({len(docker_skipped)} docker tests SKIPPED), {len(docker_ran)} выполнено", red=True, bold=True)
+        tr.write_line("The sandbox is UNVERIFIED: its container isolation was not checked against a real daemon.", red=True)
+    elif docker_ran:
+        tr.write_line(f"docker-тесты: {len(docker_ran)} выполнено, 0 пропущено (docker tests: {len(docker_ran)} ran, 0 skipped)", green=True)
+    else:
+        tr.write_line("docker-тесты: not selected in this run (UNVERIFIED unless run separately)", yellow=True)
+    if pg_skipped:
+        tr.write_line(f"integration-тесты (Postgres): {len(pg_skipped)} пропущено", yellow=True)

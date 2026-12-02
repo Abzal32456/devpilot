@@ -51,7 +51,10 @@ and update `DATABASE_URL` accordingly.
 | `pnpm typecheck` | `tsc --noEmit` for the web app |
 | `pnpm migration:new "message"` | Alembic autogenerate a revision |
 | `pnpm gen:types` | Re-export OpenAPI and regenerate `packages/shared-types` — run after changing API schemas |
-| `pnpm up:app` | Whole stack in containers (needs a filled `.env`) |
+| `pnpm up:app` | Whole stack in containers (needs a filled `.env`); dev: merges `docker-compose.override.yml` (relaxes `SANDBOX_STRICT_HOSTS`) |
+| `pnpm up:app:strict` | Same, base compose only: on Docker Desktop clones abort with "sandbox breach attempt" (by design) |
+| `pnpm smoke:sandbox` | Real scan of `octocat/Hello-World` through worker -> docker-proxy -> sandbox containers |
+| `pnpm test:docker` | Only the tests that run REAL containers (they fail, not skip, without Docker; `ALLOW_SKIP_DOCKER=1` skips and prints a banner) |
 
 ## How auth works
 

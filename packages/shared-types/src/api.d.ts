@@ -33,7 +33,12 @@ export interface paths {
         };
         /**
          * Ready
-         * @description Readiness: Postgres and Redis are reachable.
+         * @description Readiness.
+         *
+         *     * 503 `unavailable`: Postgres or Redis is down, the API cannot serve requests.
+         *     * 200 `degraded`: the API works, but the sandbox (Docker, seen through the worker's heartbeat
+         *       in Redis) is not ready: users can browse existing results, new scans will fail.
+         *     * 200 `ok`: everything is up.
          */
         get: operations["ready_health_ready_get"];
         put?: never;
@@ -86,7 +91,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "ok" | "degraded";
+            status: "ok" | "degraded" | "unavailable";
         };
         /** UserOut */
         UserOut: {

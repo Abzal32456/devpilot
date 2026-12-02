@@ -27,7 +27,8 @@
           "status": {
             "enum": [
               "ok",
-              "degraded"
+              "degraded",
+              "unavailable"
             ],
             "title": "Status",
             "type": "string"
@@ -138,7 +139,7 @@
     },
     "/health/ready": {
       "get": {
-        "description": "Readiness: Postgres and Redis are reachable.",
+        "description": "Readiness.\n\n* 503 `unavailable`: Postgres or Redis is down, the API cannot serve requests.\n* 200 `degraded`: the API works, but the sandbox (Docker, seen through the worker's heartbeat\n  in Redis) is not ready: users can browse existing results, new scans will fail.\n* 200 `ok`: everything is up.",
         "operationId": "ready_health_ready_get",
         "responses": {
           "200": {

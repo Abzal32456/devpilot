@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app.core.health import check_database, check_redis
+from app.core.health import check_database, check_redis, check_sandbox
 
 router = APIRouter(tags=["health"])
 
@@ -14,7 +14,7 @@ class HealthResponse(BaseModel):
 
 
 class ReadyResponse(BaseModel):
-    status: Literal["ok", "degraded"]
+    status: Literal["ok", "degraded", "unavailable"]
     checks: dict[str, str]
 
 
@@ -30,7 +30,13 @@ def health() -> HealthResponse:
     responses={503: {"model": ReadyResponse}},
 )
 def ready() -> JSONResponse:
-    """Readiness: Postgres and Redis are reachable."""
+    """Readiness.
+
+    * 503 `unavailable`: Postgres or Redis is down, the API cannot serve requests.
+    * 200 `degraded`: the API works, but the sandbox (Docker, seen through the worker's heartbeat
+      in Redis) is not ready: users can browse existing results, new scans will fail.
+    * 200 `ok`: everything is up.
+    """
     checks: dict[str, str] = {}
     for name, check in (("database", check_database), ("redis", check_redis)):
         try:
@@ -38,8 +44,13 @@ def ready() -> JSONResponse:
             checks[name] = "ok"
         except Exception as exc:  # report any failure, never crash the probe
             checks[name] = f"error: {type(exc).__name__}"
-    healthy = all(v == "ok" for v in checks.values())
-    return JSONResponse(
-        status_code=200 if healthy else 503,
-        content={"status": "ok" if healthy else "degraded", "checks": checks},
-    )
+    if all(v == "ok" for v in checks.values()):
+        try:
+            check_sandbox()
+            checks["sandbox"] = "ok"
+        except Exception as exc:
+            checks["sandbox"] = f"error: {exc}"
+        status = "ok" if checks["sandbox"] == "ok" else "degraded"
+        return JSONResponse(status_code=200, content={"status": status, "checks": checks})
+    checks.setdefault("sandbox", "unknown")
+    return JSONResponse(status_code=503, content={"status": "unavailable", "checks": checks})

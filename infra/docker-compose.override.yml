@@ -1,0 +1,10 @@
+# DEV ONLY. Merged on top of docker-compose.yml by `pnpm up:app`; production deployments use the
+# base file alone.
+#
+# Docker Desktop resolves `host.docker.internal` inside EVERY container, so the clone container's
+# strict-hosts self-check (SANDBOX_STRICT_HOSTS=1, the default) would always abort the clone on a
+# developer machine. Relaxing it is allowed here and nowhere else (tests enforce that).
+services:
+  worker:
+    environment:
+      SANDBOX_STRICT_HOSTS: "0"
