@@ -12,6 +12,10 @@ AI platform for analysing GitHub repositories: scanner, architecture mapper, AI 
 > закрытия этого риска небезопасен. План и тесты: [docs/egress-plan.md](docs/egress-plan.md),
 > `apps/api/tests/sandbox_real/test_egress.py`. Предупреждение убирается только вместе с
 > `EGRESS_FILTER_IMPLEMENTED = True` в этом тесте (это проверяется тестом).
+>
+> Второе условие публичного деплоя: узкий `sandbox-runner` вместо Docker API у воркера
+> ([ADR 0001](docs/adr/0001-docker-api-access-for-the-sandbox.md), вариант C, Accepted как обязательное
+> условие). До решения о деплое egress-правила и runner заморожены.
 
 ## Layout
 

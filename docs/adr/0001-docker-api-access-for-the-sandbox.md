@@ -1,6 +1,8 @@
 # ADR 0001 — How the worker gets to Docker
 
-- **Status:** PROPOSED — the owner decides. Nothing below is implemented beyond option A.
+- **Status:** ACCEPTED (2026-12-03) — option **A** for local development; recommendation **C is a
+  mandatory condition before any PUBLIC deployment**. Work on C and on the egress rules is frozen
+  until a deployment decision is made.
 - **Date:** 2026-12-03
 - **Relates to:** residual risk #2 in `docs/architecture.md`, `docs/egress-plan.md`
 
@@ -82,6 +84,14 @@ Two different things, often conflated:
 
 ## Decision
 
-*Pending — owner.* Whichever is chosen, the invariant tests stay: no `docker.sock` in the worker,
-only one service mounts it, the HostConfig of each role is asserted against an independent
-reference in real containers.
+Accepted by the owner on 2026-12-03:
+
+1. **A (keep as is)** while the project runs locally / privately.
+2. **C (`sandbox-runner`) must exist before any PUBLIC deployment.** It is a deployment gate, listed
+   in the README next to "НЕ деплоить публично".
+3. C, the egress rules (`docs/egress-plan.md`) and gVisor are **frozen** until the owner decides to
+   deploy; they are not started and their documents are not extended before that.
+
+Whatever is chosen later, the invariant tests stay: no `docker.sock` in the worker, only one
+service mounts it, the HostConfig of each role is asserted against an independent reference in
+real containers.

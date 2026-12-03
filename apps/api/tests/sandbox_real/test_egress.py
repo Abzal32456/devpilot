@@ -194,6 +194,9 @@ def test_cloner_cannot_reach_a_container_on_another_network(
         other.remove(force=True)
 
 
+@pytest.mark.requires_cloud_vm(
+    reason="the cloud metadata service (169.254.169.254) exists only on cloud VMs; run on one before deploying"
+)
 @OPEN_HOLE
 def test_cloner_cannot_reach_the_cloud_metadata_service(cloner, control):
     host, port = METADATA

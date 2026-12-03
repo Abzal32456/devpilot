@@ -91,6 +91,16 @@ def make_token():
     return _make
 
 
+@pytest.fixture(autouse=True)
+def _record_cloud_vm_marker(request):
+    """Put the marker and its reason into the JUnit report: the CI skip gate reads it there."""
+    marker = request.node.get_closest_marker("requires_cloud_vm")
+    if marker is not None:
+        reason = marker.kwargs.get("reason")
+        assert reason, "requires_cloud_vm needs an explicit reason=..."
+        request.node.user_properties.append(("requires_cloud_vm", reason))
+
+
 # --- skips must be LOUD ----------------------------------------------------------------------------
 # A docker-marked test that does not run proves nothing about the sandbox. Without a reachable
 # Docker daemon those tests FAIL (see the `docker_client` fixture in tests/sandbox_real/conftest.py); only
@@ -106,6 +116,9 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     ]
     pg_skipped = [r for r in stats.get("skipped", []) if "integration" in r.keywords]
     tr = terminalreporter
+    cloud_only = [r for r in docker_skipped if "requires_cloud_vm" in r.keywords]
+    for r in cloud_only:
+        tr.write_line(f"requires_cloud_vm (skipped, NOT VERIFIED here): {r.nodeid}", yellow=True, bold=True)
     if docker_skipped:
         tr.section("DOCKER TESTS WERE SKIPPED", red=True, bold=True)
         tr.write_line(f"docker-тесты: {len(docker_skipped)} пропущено ({len(docker_skipped)} docker tests SKIPPED), {len(docker_ran)} выполнено", red=True, bold=True)

@@ -55,3 +55,25 @@ def test_the_skip_gate_fails_on_a_skip_and_passes_a_clean_report(tmp_path):
     assert proc.returncode == 1 and "a::b" in proc.stdout
 
     assert run_script(tmp_path, clean, "--min-tests", "99").returncode == 1  # too few tests
+
+
+def test_only_marked_cloud_vm_skips_are_allowed_and_they_are_listed(tmp_path):
+    marked = (
+        '<testsuites><testsuite tests="2" skipped="1" failures="0" errors="0">'
+        '<testcase classname="a" name="ok"/>'
+        '<testcase classname="a" name="meta"><properties>'
+        '<property name="requires_cloud_vm" value="needs IMDS"/></properties><skipped/></testcase>'
+        "</testsuite></testsuites>"
+    )
+    proc = run_script(tmp_path, marked, "--min-tests", "2")
+    assert proc.returncode == 0
+    assert "a::meta" in proc.stdout and "needs IMDS" in proc.stdout and "NOT VERIFIED" in proc.stdout
+
+    mixed = marked.replace('<testcase classname="a" name="ok"/>', '<testcase classname="a" name="ok"><skipped/></testcase>')
+    proc = run_script(tmp_path, mixed)
+    assert proc.returncode == 1 and "not allowed" in proc.stdout and "a::ok" in proc.stdout
+
+
+def test_the_real_metadata_test_carries_the_marker_with_a_reason():
+    source = (REPO_ROOT / "apps/api/tests/sandbox_real/test_egress.py").read_text(encoding="utf-8")
+    assert "pytest.mark.requires_cloud_vm(" in source and "reason=" in source

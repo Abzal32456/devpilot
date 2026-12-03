@@ -29,6 +29,7 @@ testpaths = ["apps/api/tests", "packages/analyzer/tests"]
 addopts = "-ra --import-mode=importlib"
 markers = [
   "integration: requires a running Postgres (docker compose up postgres)",
+  "requires_cloud_vm: can only be verified on a cloud VM (e.g. the metadata service); the only marker CI lets skip",
   "docker: runs REAL containers (needs a Docker daemon); never skipped silently, see conftest.py",
 ]
 
