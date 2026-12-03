@@ -18,6 +18,10 @@ celery_app = Celery("devpilot", include=["app.tasks.sandbox_tasks", "app.tasks.s
 celery_app.conf.update(
     broker_url=get_settings().redis_url,
     broker_connection_retry_on_startup=True,
+    # the API publishes from a request: a dead broker must fail fast (-> 503), not hang
+    broker_connection_timeout=2,
+    broker_transport_options={"socket_connect_timeout": 2, "socket_timeout": 5, "max_retries": 1},
+    broker_connection_max_retries=1,
     task_serializer="json",
     accept_content=["json"],
     task_ignore_result=True,

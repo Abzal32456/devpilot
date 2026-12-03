@@ -45,5 +45,8 @@ def enqueue_scan(repo_id: uuid.UUID, scan_id: uuid.UUID) -> None:
     """Publish the task. `expires` equals the queued-takeover threshold of claim_scan: a message
     older than that is discarded by the worker, i.e. exactly when the scan counts as dead."""
     scan_repository.apply_async(
-        args=[str(repo_id), str(scan_id)], expires=QUEUED_STALE_AFTER.total_seconds()
+        args=[str(repo_id), str(scan_id)],
+        expires=QUEUED_STALE_AFTER.total_seconds(),
+        retry=True,
+        retry_policy={"max_retries": 1, "interval_start": 0, "interval_step": 0.2},
     )

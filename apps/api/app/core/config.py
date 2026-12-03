@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # apps/api/app/core/config.py -> repo root
@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     # is the door to services on the Docker host). Docker Desktop injects it into every container,
     # so on a dev machine it must be switched off, and ONLY in infra/docker-compose.override.yml.
     sandbox_strict_hosts: bool = True
+
+    # --- limits (Phase 2.3) ---
+    max_repos_per_user: int = Field(default=20, ge=1)
+    max_active_scans_per_user: int = Field(default=2, ge=1)  # queued + running, live ones only
+    # Parallel sandboxes: the worker runs at most this many scans at once (celery -c, see compose)
+    # and POST /api/repos answers 429 while this many scans are already RUNNING.
+    sandbox_max_concurrent: int = Field(default=2, ge=1)
 
     @field_validator("github_preflight_token", mode="before")
     @classmethod

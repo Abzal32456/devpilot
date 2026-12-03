@@ -87,6 +87,7 @@ USER_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CLONE_FAILED: "Cloning failed. GitHub may be unavailable; try again later.",
     ErrorCode.ANALYZE_FAILED: "The repository could not be analyzed.",
     ErrorCode.TIMEOUT: "The scan took too long and was stopped.",
+    ErrorCode.QUEUE_UNAVAILABLE: "The scan queue is unavailable. Try again later.",
     ErrorCode.INTERNAL_ERROR: "Internal error. Try again later.",
 }
 

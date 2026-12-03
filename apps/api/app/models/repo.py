@@ -48,6 +48,7 @@ class ErrorCode(enum.StrEnum):
     CLONE_FAILED = "clone_failed"
     ANALYZE_FAILED = "analyze_failed"
     TIMEOUT = "timeout"
+    QUEUE_UNAVAILABLE = "queue_unavailable"  # the task could not be handed to the broker
     INTERNAL_ERROR = "internal_error"  # catch-all
 
 

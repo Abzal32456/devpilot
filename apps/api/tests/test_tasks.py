@@ -60,10 +60,9 @@ def test_enqueue_scan_publishes_ids_as_strings_with_expiry_equal_to_the_takeover
     )
     repo_id, scan_id = uuid.uuid4(), uuid.uuid4()
     scan_tasks.enqueue_scan(repo_id, scan_id)
-    assert sent == {
-        "args": [str(repo_id), str(scan_id)],
-        "expires": QUEUED_STALE_AFTER.total_seconds(),
-    }
+    assert sent["args"] == [str(repo_id), str(scan_id)]
+    assert sent["expires"] == QUEUED_STALE_AFTER.total_seconds()
+    assert sent["retry"] is True and sent["retry_policy"]["max_retries"] == 1  # fail fast
 
 
 def test_scan_task_wires_session_sandbox_token_and_time_limit(monkeypatch):

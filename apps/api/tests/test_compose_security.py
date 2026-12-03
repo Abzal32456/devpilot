@@ -168,3 +168,12 @@ def test_dev_script_uses_the_override_and_a_strict_variant_exists():
 
 def test_strict_default_is_also_the_default_in_env_example():
     assert "SANDBOX_STRICT_HOSTS=0" not in (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+
+
+def test_worker_concurrency_is_the_sandbox_ceiling_setting():
+    """celery -c is what actually caps parallel sandboxes per worker: it must follow the setting."""
+    from app.core.config import Settings
+
+    command = SERVICES["worker"]["command"]
+    value = command[command.index("-c") + 1]
+    assert value == "${SANDBOX_MAX_CONCURRENT:-" + str(Settings().sandbox_max_concurrent) + "}"

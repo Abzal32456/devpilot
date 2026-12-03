@@ -145,7 +145,7 @@ services:
     build:
       context: ..
       dockerfile: infra/docker/api.Dockerfile
-    command: ["celery", "-A", "app.tasks", "worker", "-l", "info", "-c", "2", "--without-gossip"]
+    command: ["celery", "-A", "app.tasks", "worker", "-l", "info", "-c", "${SANDBOX_MAX_CONCURRENT:-2}", "--without-gossip"]
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+psycopg://devpilot:devpilot@postgres:5432/devpilot

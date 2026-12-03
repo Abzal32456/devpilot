@@ -4,8 +4,9 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
 
 from app.api.deps import CurrentUser
+from app.core.errors import COMMON_RESPONSES
 
-router = APIRouter(tags=["users"])
+router = APIRouter(prefix="/api", tags=["users"], responses=COMMON_RESPONSES)
 
 
 class UserOut(BaseModel):

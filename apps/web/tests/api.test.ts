@@ -28,7 +28,7 @@ describe("apiFetch", () => {
 
   it("rejects when there is no session, without calling the API", async () => {
     authMock.mockResolvedValue(null);
-    await expect(apiFetch("/me")).rejects.toMatchObject({ status: 401 });
+    await expect(apiFetch("/api/me")).rejects.toMatchObject({ status: 401 });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -36,11 +36,11 @@ describe("apiFetch", () => {
     authMock.mockResolvedValue(session);
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ id: "u1" }), { status: 200 }));
 
-    const result = await apiFetch<{ id: string }>("/me");
+    const result = await apiFetch<{ id: string }>("/api/me");
 
     expect(result).toEqual({ id: "u1" });
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("http://api.test/me");
+    expect(url).toBe("http://api.test/api/me");
     const bearer = (init.headers as Record<string, string>).Authorization;
     expect(bearer).toMatch(/^Bearer /);
     const { payload } = await jwtVerify(
@@ -54,7 +54,7 @@ describe("apiFetch", () => {
   it("turns non-2xx responses into ApiError", async () => {
     authMock.mockResolvedValue(session);
     fetchMock.mockResolvedValue(new Response("nope", { status: 503 }));
-    const err: unknown = await apiFetch("/me").catch((e: unknown) => e);
+    const err: unknown = await apiFetch("/api/me").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(503);
   });

@@ -191,6 +191,42 @@ def claim_scan(db: Session, repo_id: uuid.UUID) -> uuid.UUID | None:
     return new_scan_id if res.rowcount == 1 else None
 
 
+def _live_scan_clause(db: Session, *, running_only: bool = False):
+    """SQL condition: the repo's scan is alive (the exact complement of claim_scan's 'dead')."""
+    last_alive = func.coalesce(Repo.scan_heartbeat_at, Repo.scan_started_at)
+    running = and_(
+        Repo.status.in_([RepoStatus.CLONING.value, RepoStatus.ANALYZING.value]),
+        last_alive >= _db_ago(db, RUNNING_STALE_AFTER),
+    )
+    if running_only:
+        return running
+    queued = and_(
+        Repo.status == RepoStatus.QUEUED.value,
+        Repo.scan_id.is_not(None),
+        last_alive >= _db_ago(db, QUEUED_STALE_AFTER),
+    )
+    return or_(queued, running)
+
+
+def count_live_scans(
+    db: Session, *, owner_id: uuid.UUID | None = None, running_only: bool = False
+) -> int:
+    """Live scans (queued or running, with a fresh heartbeat), optionally of one user, or only the
+    ones currently inside a sandbox (`running_only`). Dead scans are claimable and never count."""
+    query = (
+        select(func.count()).select_from(Repo)
+        .where(_live_scan_clause(db, running_only=running_only))
+    )
+    if owner_id is not None:
+        query = query.where(Repo.owner_id == owner_id)
+    return db.scalar(query) or 0
+
+
+def is_live(db: Session, repo_id: uuid.UUID) -> bool:
+    query = select(func.count()).select_from(Repo).where(Repo.id == repo_id, _live_scan_clause(db))
+    return bool(db.scalar(query))
+
+
 def advance_stage(
     db: Session, repo_id: uuid.UUID, scan_id: uuid.UUID, stage: RepoStatus
 ) -> None:

@@ -13,6 +13,13 @@ from app.services.users import upsert_user
 bearer_scheme = HTTPBearer(auto_error=False)
 
 DbSession = Annotated[Session, Depends(get_db)]
+
+
+def get_enqueue():
+    """The one way the API hands a scan to the workers (a dependency, so tests can replace it)."""
+    from app.tasks.scan_tasks import enqueue_scan
+
+    return enqueue_scan
 AppSettings = Annotated[Settings, Depends(get_settings)]
 
 
