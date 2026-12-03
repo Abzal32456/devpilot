@@ -237,3 +237,55 @@ def test_strict_hosts_can_be_relaxed_explicitly_for_docker_desktop(run_clone):
 def test_a_non_github_url_is_refused_inside_the_container_too(run_clone):
     code, out = run_clone("normal", REPO_URL="https://evil.example/x/y")
     assert code == 12 and "refusing a URL" in out
+
+
+# --- SANDBOX_STRICT_HOSTS per platform (the Linux CI runner and Docker Desktop differ) -----------------
+
+
+@pytest.fixture
+def daemon_is_docker_desktop(docker_client) -> bool:
+    info = docker_client.info()
+    desktop = "docker desktop" in info.get("OperatingSystem", "").lower()
+    import os
+
+    if os.environ.get("EXPECT_PLAIN_LINUX_DAEMON") == "1":  # set by CI: it must NOT be Desktop
+        assert not desktop and info["OSType"] == "linux", info.get("OperatingSystem")
+    return desktop
+
+
+def test_strict_hosts_on_this_daemon_WITHOUT_extra_hosts(run_clone, daemon_is_docker_desktop):
+    """The default (strict) setting, no extra_hosts: on a plain Linux daemon `host.docker.internal`
+    does not exist, so the clone runs; Docker Desktop injects the name into every container, so
+    strict mode refuses there (which is why dev needs the override file)."""
+    code, out = run_clone("normal", strict=True)
+    if daemon_is_docker_desktop:
+        assert code == 22 and "sandbox breach attempt" in out, out
+    else:
+        assert code == 0, out
+
+
+def test_strict_hosts_WITH_extra_hosts_is_refused_on_every_daemon(run_clone):
+    """A deployment that maps host.docker.internal into the clone container (the usual Linux way:
+    `extra_hosts: host.docker.internal:host-gateway`) must be stopped by strict mode."""
+    code, out = run_clone("normal", strict=True, extra_hosts=HOST_DOOR)
+    assert code == 22 and "sandbox breach attempt" in out, out
+
+
+def test_relaxed_mode_WITH_extra_hosts_runs_on_every_daemon(run_clone):
+    code, out = run_clone("normal", strict=False, extra_hosts=HOST_DOOR)
+    assert code == 0, out
+
+
+def test_the_name_really_resolves_when_mapped_and_really_does_not_when_not(
+    docker_client, settings, run_container, daemon_is_docker_desktop
+):
+    """Ground truth for the three tests above, independent of clone.sh."""
+    from app.services.sandbox import clone_container_kwargs
+
+    probe = "getent hosts host.docker.internal >/dev/null 2>&1 && echo resolves || echo absent"
+    spec = clone_container_kwargs(uuid.uuid4(), URL, settings)
+    spec.pop("volumes")
+    _, out = run_container(spec, probe)
+    assert out.strip() == ("resolves" if daemon_is_docker_desktop else "absent")
+    _, out = run_container({**spec, "extra_hosts": HOST_DOOR}, probe)
+    assert out.strip() == "resolves"

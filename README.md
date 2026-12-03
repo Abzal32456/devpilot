@@ -5,6 +5,14 @@ AI platform for analysing GitHub repositories: scanner, architecture mapper, AI 
 > **Status:** Phase 1 (Foundation) — monorepo, infra, FastAPI health, GitHub login, migrations.
 > Roadmap and decisions: [docs/architecture.md](docs/architecture.md).
 
+> ## ⛔ НЕ деплоить публично
+>
+> Контейнер-клонировщик пока не имеет egress-фильтра: из него достижимы внутренняя сеть хоста и
+> (в облаке) metadata-сервис `169.254.169.254`. Скан чужих репозиториев на публичном сервере до
+> закрытия этого риска небезопасен. План и тесты: [docs/egress-plan.md](docs/egress-plan.md),
+> `apps/api/tests/sandbox_real/test_egress.py`. Предупреждение убирается только вместе с
+> `EGRESS_FILTER_IMPLEMENTED = True` в этом тесте (это проверяется тестом).
+
 ## Layout
 
 ```

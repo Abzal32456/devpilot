@@ -1,0 +1,108 @@
+# CI is part of the definition of done: a red run means the phase is NOT closed.
+#
+# The sandbox is verified against a REAL Linux Docker daemon (ubuntu-latest), not only against fakes
+# and Docker Desktop. Docker tests may never be skipped here: the jobs fail if any test is skipped.
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.11"
+  # deliberately NOT set anywhere in CI: ALLOW_SKIP_DOCKER
+
+jobs:
+  lint-and-unit:
+    name: ruff + unit/integration tests (no real containers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Postgres + Redis from the project's own compose file
+        run: docker compose -f infra/docker-compose.yml up -d --wait postgres redis
+      - run: uv sync --frozen
+      - run: uv run ruff check apps packages
+      - name: Tests (everything except real-container tests)
+        run: uv run pytest -m "not docker" --junitxml=junit-unit.xml
+      - name: No skipped tests allowed
+        run: uv run python scripts/ci_assert_no_skips.py junit-unit.xml --min-tests 300
+      - if: always()
+        run: docker compose -f infra/docker-compose.yml logs --no-color postgres redis | tail -50
+
+  docker-tests:
+    name: real-container sandbox tests on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EXPECT_PLAIN_LINUX_DAEMON: "1"  # the strict-hosts tests then assert this is NOT Docker Desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Daemon facts (for the log)
+        run: docker version && docker info --format '{{.OperatingSystem}} cgroup={{.CgroupVersion}}'
+      - name: Postgres + Redis (the worker-kill test uses a real worker, DB and broker)
+        run: docker compose -f infra/docker-compose.yml up -d --wait postgres redis
+      - run: uv sync --frozen
+      - name: Pre-pull images the tests use
+        run: docker pull tecnativa/docker-socket-proxy:0.3.0
+      - name: All docker-marked tests
+        run: uv run pytest -m docker apps/api/tests/sandbox_real -v --junitxml=junit-docker.xml
+      - name: No skipped docker tests allowed
+        run: uv run python scripts/ci_assert_no_skips.py junit-docker.xml --min-tests 90
+      - name: Leftovers after the run (must be empty)
+        if: always()
+        run: |
+          docker ps -a --filter label=devpilot.managed=true --format '{{.Names}}'
+          docker volume ls --filter label=devpilot.managed=true --format '{{.Name}}'
+          test -z "$(docker ps -aq --filter label=devpilot.managed=true)"
+          test -z "$(docker volume ls -q --filter label=devpilot.managed=true)"
+
+  compose-smoke:
+    name: whole stack on Linux, strict host check ON (no override file)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AUTH_JWT_SECRET: ci-only-secret-0123456789abcdefghijklmnopqrstuv
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real scan of octocat/Hello-World through worker -> docker-proxy -> Docker
+        run: >-
+          docker compose -f infra/docker-compose.yml --profile app
+          run --rm --build worker python scripts/smoke_sandbox.py
+      - name: Strict mode is the default and nothing relaxed it
+        run: |
+          docker compose -f infra/docker-compose.yml --profile app config | grep 'SANDBOX_STRICT_HOSTS: "1"'
+          if docker compose -f infra/docker-compose.yml --profile app config | grep -E 'SANDBOX_STRICT_HOSTS: "?0'; then
+            echo "SANDBOX_STRICT_HOSTS=0 found in the base compose"; exit 1
+          fi
+      - if: always()
+        run: docker compose -f infra/docker-compose.yml --profile app down -v
+
+  web:
+    name: web typecheck + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test:web

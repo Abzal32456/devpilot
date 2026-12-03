@@ -1,0 +1,57 @@
+"""The CI workflow is part of the safety net: guard the properties that make it meaningful."""
+
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WORKFLOW = REPO_ROOT / ".github/workflows/ci.yml"
+CI = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+SCRIPT = REPO_ROOT / "scripts/ci_assert_no_skips.py"
+
+
+def steps_text(job: str) -> str:
+    return "\n".join(str(s.get("run", "")) for s in CI["jobs"][job]["steps"])
+
+
+def test_linux_runner_and_a_docker_job_that_runs_every_docker_test():
+    assert CI["jobs"]["docker-tests"]["runs-on"] == "ubuntu-latest"
+    text = steps_text("docker-tests")
+    assert "pytest -m docker apps/api/tests/sandbox_real" in text
+    assert "docker compose -f infra/docker-compose.yml up -d --wait postgres redis" in text
+    assert CI["jobs"]["docker-tests"]["env"]["EXPECT_PLAIN_LINUX_DAEMON"] == "1"
+
+
+def test_skipping_docker_tests_is_impossible_in_ci():
+    assert "ALLOW_SKIP_DOCKER" not in WORKFLOW.read_text(encoding="utf-8").replace(
+        "# deliberately NOT set anywhere in CI: ALLOW_SKIP_DOCKER", "")
+    assert "ci_assert_no_skips.py junit-docker.xml" in steps_text("docker-tests")
+    assert "ci_assert_no_skips.py junit-unit.xml" in steps_text("lint-and-unit")
+
+
+def test_the_whole_stack_is_smoke_tested_on_linux_without_the_dev_override():
+    text = steps_text("compose-smoke")
+    assert "smoke_sandbox.py" in text and "docker-compose.override.yml" not in text
+
+
+def run_script(tmp_path, xml: str, *args: str):
+    report = tmp_path / "r.xml"
+    report.write_text(textwrap.dedent(xml), encoding="utf-8")
+    return subprocess.run([sys.executable, str(SCRIPT), str(report), *args],
+                          capture_output=True, text=True)
+
+
+def test_the_skip_gate_fails_on_a_skip_and_passes_a_clean_report(tmp_path):
+    clean = '<testsuites><testsuite tests="3" skipped="0" failures="0" errors="0">' \
+            '<testcase classname="a" name="b"/></testsuite></testsuites>'
+    assert run_script(tmp_path, clean, "--min-tests", "3").returncode == 0
+
+    skipped = '<testsuites><testsuite tests="3" skipped="1" failures="0" errors="0">' \
+              '<testcase classname="a" name="b"><skipped/></testcase></testsuite></testsuites>'
+    proc = run_script(tmp_path, skipped)
+    assert proc.returncode == 1 and "a::b" in proc.stdout
+
+    assert run_script(tmp_path, clean, "--min-tests", "99").returncode == 1  # too few tests
