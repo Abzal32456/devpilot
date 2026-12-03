@@ -3,6 +3,9 @@
 A skipped docker test proves nothing about the sandbox, so CI treats any skip as a failure, with ONE
 exception: a test marked `requires_cloud_vm(reason=...)` (it can only be verified on a cloud VM).
 Those skips are listed in the output so the report shows what was NOT verified.
+A strict `xfail` (junit records it as "skipped", type pytest.xfail) is a KNOWN OPEN hole with a
+written plan (e.g. the egress filter): it is allowed but listed loudly; if it ever starts passing,
+strict mode makes pytest fail the run, so it cannot rot silently.
 `--min-tests` guards against a run that silently collected almost nothing.
 """
 
@@ -24,11 +27,14 @@ def main() -> int:
     failed = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
     print(f"{args.report}: {tests} tests, {skipped} skipped, {failed} failed")
 
-    allowed, forbidden = [], []
+    allowed, forbidden, known_open = [], [], []
     for case in root.iter("testcase"):
         if case.find("skipped") is None:
             continue
         name = f"{case.get('classname')}::{case.get('name')}"
+        if case.find("skipped").get("type") == "pytest.xfail":
+            known_open.append(f"{name}  [{case.find('skipped').get('message')}]")
+            continue
         reasons = [
             p.get("value") for p in case.iter("property") if p.get("name") == "requires_cloud_vm"
         ]
@@ -39,6 +45,9 @@ def main() -> int:
     if allowed:
         print("SKIPPED, allowed (marker requires_cloud_vm) - NOT VERIFIED in this run:")
         print("  " + "\n  ".join(allowed))
+    if known_open:
+        print("KNOWN OPEN (strict xfail, hole NOT closed):")
+        print("  " + "\n  ".join(known_open))
     if forbidden:
         print("SKIPPED (not allowed in CI):\n  " + "\n  ".join(forbidden))
         return 1

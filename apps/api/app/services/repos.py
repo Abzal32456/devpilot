@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import ApiError
-from app.models import ErrorCode, Repo, User
+from app.models import ErrorCode, File, Repo, User
 from app.services.sandbox import USER_MESSAGES, InvalidRepoUrl, canonical_url, parse_github_url
 from app.services.scans import claim_scan, count_live_scans, fail_scan, is_live
 
@@ -147,6 +147,61 @@ def _start_locked(db: Session, repo: Repo, settings: Settings, enqueue: Enqueue)
         ) from exc
     db.refresh(repo)
     return repo
+
+
+MAX_FILES_LIMIT = 500
+DEFAULT_FILES_LIMIT = 100
+MAX_OFFSET = 10_000
+MAX_PATH_LEN = 1024
+
+
+class FilesQueryError(ApiError):
+    def __init__(self, code: str, message: str):
+        super().__init__(422, code, message)
+
+
+def validate_files_query(limit: int, offset: int | None, after_path: str | None) -> None:
+    if not 1 <= limit <= MAX_FILES_LIMIT:
+        raise FilesQueryError("invalid_limit", f"limit must be between 1 and {MAX_FILES_LIMIT}.")
+    if offset is not None and after_path is not None:
+        raise FilesQueryError(
+            "offset_with_after_path", "Use either offset or after_path, not both."
+        )
+    if offset is not None and not 0 <= offset <= MAX_OFFSET:
+        raise FilesQueryError(
+            "offset_too_large",
+            f"offset must be between 0 and {MAX_OFFSET}. To page deeper, pass the "
+            "next_after_path of the previous page as after_path.",
+        )
+    if after_path is not None and (len(after_path) > MAX_PATH_LEN or "\x00" in after_path):
+        raise FilesQueryError("invalid_after_path", "after_path is not a valid file path.")
+
+
+def list_files(
+    db: Session, repo: Repo, *, limit: int, offset: int | None, after_path: str | None
+) -> tuple[list[File], str | None]:
+    """One page of the repo's files ordered by path (COLLATE "C" = bytewise, see migration 0004).
+
+    Reads `limit + 1` rows: the extra row only proves another page exists, so `next_after_path` is
+    None exactly on the real last page (also when the count is a multiple of `limit`). The rows are
+    always those of the last SUCCESSFUL scan: persist_scan swaps them in one transaction, a failed
+    or running rescan never touches them.
+    """
+    validate_files_query(limit, offset, after_path)
+    query = (
+        select(File.path, File.size, File.is_binary)
+        .where(File.repo_id == repo.id)
+        .order_by(File.path)
+        .limit(limit + 1)
+    )
+    if after_path is not None:
+        query = query.where(File.path > after_path)
+    elif offset:
+        query = query.offset(offset)
+    rows = db.execute(query).all()
+    page = rows[:limit]
+    next_after = page[-1].path if len(rows) > limit else None
+    return page, next_after
 
 
 def delete_repo(db: Session, repo: Repo) -> None:

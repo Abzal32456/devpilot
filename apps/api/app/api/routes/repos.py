@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import AppSettings, CurrentUser, DbSession, get_enqueue
@@ -52,6 +52,22 @@ class RepoList(BaseModel):
     items: list[RepoOut]
 
 
+class FileOut(BaseModel):
+    path: str
+    size: int
+    is_binary: bool
+
+
+class FilesPage(BaseModel):
+    items: list[FileOut]
+    limit: int
+    total: int  # files of the last successful scan (repos.file_count); 0 if never scanned
+    next_after_path: str | None  # pass as after_path for the next page; null on the last page
+    scan_status: str  # the repo's current stage: queued | cloning | analyzing | done | error
+    commit_sha: str | None  # commit of the results shown (the last successful scan)
+    scanned_at: datetime | None  # when those results were stored; null if never scanned
+
+
 Enqueue = Annotated[service.Enqueue, Depends(get_enqueue)]
 
 
@@ -95,3 +111,33 @@ def rescan_repo(
 def delete_repo(repo_id: uuid.UUID, user: CurrentUser, db: DbSession) -> Response:
     service.delete_repo(db, service.get_owned(db, user, repo_id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{repo_id}/files", response_model=FilesPage, responses=NOT_FOUND)
+def list_files(
+    repo_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbSession,
+    limit: Annotated[int, Query(ge=1, le=service.MAX_FILES_LIMIT)] = service.DEFAULT_FILES_LIMIT,
+    offset: Annotated[
+        int | None, Query(ge=0, description="0..10000; not together with after_path")
+    ] = None,
+    after_path: Annotated[
+        str | None, Query(description="keyset cursor: the previous next_after_path")
+    ] = None,
+) -> FilesPage:
+    """Files of the repo's last SUCCESSFUL scan, ordered by path (bytewise). While a rescan runs, or
+    after a failed one, the previous results are returned; `scan_status` tells which case it is."""
+    repo = service.get_owned(db, user, repo_id)
+    page, next_after = service.list_files(
+        db, repo, limit=limit, offset=offset, after_path=after_path
+    )
+    return FilesPage(
+        items=[FileOut(path=r.path, size=r.size, is_binary=r.is_binary) for r in page],
+        limit=limit,
+        total=repo.file_count or 0,
+        next_after_path=next_after,
+        scan_status=repo.status,
+        commit_sha=repo.commit_sha,
+        scanned_at=repo.scanned_at,
+    )

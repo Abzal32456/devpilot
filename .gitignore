@@ -24,3 +24,22 @@ next-env.d.ts
 .idea/
 .vscode/
 *.log
+
+# more secrets / keys (belt and braces: never commit these)
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+*.sqlite
+*.sqlite3
+*.db
+
+# test / tooling output
+junit*.xml
+.coverage
+htmlcov/
+.mypy_cache/
+.pnpm-store/
+.turbo/
+*.local

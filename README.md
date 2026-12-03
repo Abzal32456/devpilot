@@ -2,7 +2,8 @@
 
 AI platform for analysing GitHub repositories: scanner, architecture mapper, AI code review.
 
-> **Status:** Phase 1 (Foundation) — monorepo, infra, FastAPI health, GitHub login, migrations.
+> **Status:** Phase 2 (Repository Scanner) in progress — sandboxed clone + scan, `/api/repos` endpoints,
+> file listing (`GET /api/repos/{id}/files`). No UI for repositories yet.
 > Roadmap and decisions: [docs/architecture.md](docs/architecture.md).
 
 > ## ⛔ НЕ деплоить публично
@@ -67,6 +68,52 @@ and update `DATABASE_URL` accordingly.
 | `pnpm up:app:strict` | Same, base compose only: on Docker Desktop clones abort with "sandbox breach attempt" (by design) |
 | `pnpm smoke:sandbox` | Real scan of `octocat/Hello-World` through worker -> docker-proxy -> sandbox containers |
 | `pnpm test:docker` | Only the tests that run REAL containers (they fail, not skip, without Docker; `ALLOW_SKIP_DOCKER=1` skips and prints a banner) |
+
+## CI
+
+`.github/workflows/ci.yml` (GitHub Actions) has four jobs; **a red run means the phase is not closed**.
+Docker tests may not be skipped in CI: the gate `scripts/ci_assert_no_skips.py` fails the job on any skip,
+except tests marked `requires_cloud_vm(reason=...)`, which it lists as NOT VERIFIED.
+
+Run the same checks locally, one after another (never two pytest runs in parallel: they share a Docker network):
+
+```powershell
+pnpm dev:infra                                   # Postgres + Redis, needed by the integration tests
+uv sync --frozen
+uv run ruff check apps packages
+uv run pytest -m "not docker" --junitxml=junit-unit.xml
+uv run python scripts/ci_assert_no_skips.py junit-unit.xml --min-tests 300
+uv run pytest -m docker apps/api/tests/sandbox_real -v --junitxml=junit-docker.xml
+uv run python scripts/ci_assert_no_skips.py junit-docker.xml --min-tests 90
+pnpm typecheck; pnpm test:web
+```
+
+On Windows/Docker Desktop one docker test is skipped by design (`requires_cloud_vm`: the cloud metadata
+service can only be tested on a cloud VM) and a few analyzer tests skip (symlinks/mkfifo/long paths); on
+Linux CI only the `requires_cloud_vm` one may skip. After changing API schemas run `pnpm gen:types`
+(`tests/test_openapi_types_drift.py` fails on stale types).
+
+## API (Phase 2)
+
+All routes need `Authorization: Bearer <5-min JWT>`; errors always look like
+`{"error": {"code": "...", "message": "..."}}`. Interactive docs: `http://localhost:8000/docs`.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/me` | current user |
+| `POST /api/repos` `{url}` | add a GitHub repo and queue a scan (202) |
+| `GET /api/repos`, `GET /api/repos/{id}` | list / one |
+| `POST /api/repos/{id}/scan` | rescan (202; 409 if one is running) |
+| `GET /api/repos/{id}/files?limit&offset&after_path` | files of the last successful scan, ordered by path (bytewise); `limit` 1..500 (default 100), `offset` 0..10000 **or** `after_path` (keyset cursor = previous `next_after_path`), not both |
+| `DELETE /api/repos/{id}` | delete (204) |
+
+## Before the first `git push`
+
+- `.env` is git-ignored and was never committed (the whole history was scanned: only placeholders, test values
+  and the dev-only default `DEV_JWT_SECRET`, which the API refuses outside `ENVIRONMENT=development`).
+- Commits carry the author name/e-mail from `git config`: check `git log --format='%an <%ae>' | sort -u`
+  and use your GitHub no-reply address if the e-mail must not be public.
+- Do not deploy publicly (see the notice at the top).
 
 ## How auth works
 

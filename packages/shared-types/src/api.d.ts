@@ -64,6 +64,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/repos/{repo_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Files
+         * @description Files of the repo's last SUCCESSFUL scan, ordered by path (bytewise). While a rescan runs, or
+         *     after a failed one, the previous results are returned; `scan_status` tells which case it is.
+         */
+        get: operations["list_files_api_repos__repo_id__files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/repos/{repo_id}/scan": {
         parameters: {
             query?: never;
@@ -149,6 +170,32 @@ export interface components {
             field: string;
             /** Message */
             message: string;
+        };
+        /** FileOut */
+        FileOut: {
+            /** Is Binary */
+            is_binary: boolean;
+            /** Path */
+            path: string;
+            /** Size */
+            size: number;
+        };
+        /** FilesPage */
+        FilesPage: {
+            /** Commit Sha */
+            commit_sha: string | null;
+            /** Items */
+            items: components["schemas"]["FileOut"][];
+            /** Limit */
+            limit: number;
+            /** Next After Path */
+            next_after_path: string | null;
+            /** Scan Status */
+            scan_status: string;
+            /** Scanned At */
+            scanned_at: string | null;
+            /** Total */
+            total: number;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -483,6 +530,61 @@ export interface operations {
             };
             /** @description A scan is already in progress */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_files_api_repos__repo_id__files_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description 0..10000; not together with after_path */
+                offset?: number | null;
+                /** @description keyset cursor: the previous next_after_path */
+                after_path?: string | null;
+            };
+            header?: never;
+            path: {
+                repo_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilesPage"];
+                };
+            };
+            /** @description Missing or invalid credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such repository (or not yours) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -74,6 +74,22 @@ def test_only_marked_cloud_vm_skips_are_allowed_and_they_are_listed(tmp_path):
     assert proc.returncode == 1 and "not allowed" in proc.stdout and "a::ok" in proc.stdout
 
 
+def test_strict_xfail_is_listed_as_known_open_but_a_plain_skip_still_fails(tmp_path):
+    xf = (
+        '<testsuites><testsuite tests="2" skipped="1" failures="0" errors="0">'
+        '<testcase classname="a" name="ok"/>'
+        '<testcase classname="a" name="hole"><skipped type="pytest.xfail" message="not implemented"/>'
+        "</testcase></testsuite></testsuites>"
+    )
+    proc = run_script(tmp_path, xf, "--min-tests", "2")
+    assert proc.returncode == 0
+    assert "KNOWN OPEN" in proc.stdout and "a::hole" in proc.stdout and "not implemented" in proc.stdout
+
+    plain = xf.replace('<skipped type="pytest.xfail" message="not implemented"/>', '<skipped type="pytest.skip"/>')
+    proc = run_script(tmp_path, plain)
+    assert proc.returncode == 1 and "a::hole" in proc.stdout
+
+
 def test_the_real_metadata_test_carries_the_marker_with_a_reason():
     source = (REPO_ROOT / "apps/api/tests/sandbox_real/test_egress.py").read_text(encoding="utf-8")
     assert "pytest.mark.requires_cloud_vm(" in source and "reason=" in source
