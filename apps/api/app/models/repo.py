@@ -109,6 +109,9 @@ class Repo(Base):
     # periodically while a container runs. A scan may be superseded only when this goes stale.
     scan_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     scan_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the results currently stored for this repo were persisted. Set ONLY by persist_scan
+    # (DB clock); a failed scan leaves it (and the old results) alone, unlike scan_finished_at.
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -140,7 +143,13 @@ class File(Base):
         ForeignKey("repos.id", ondelete="CASCADE"), nullable=False
     )
     scan_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
-    path: Mapped[str] = mapped_column(Text, nullable=False)
+    # COLLATE "C": bytewise, deterministic, independent of the host locale / glibc version.
+    # ORDER BY, keyset pagination (`path > :after`), the unique key and every index on `path`
+    # share this order; it equals Python's str order and SQLite's BINARY (SQLite has no "C", hence
+    # the variant).
+    path: Mapped[str] = mapped_column(
+        Text().with_variant(Text(collation="C"), "postgresql"), nullable=False
+    )
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     loc: Mapped[int | None] = mapped_column(Integer)

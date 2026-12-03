@@ -336,6 +336,7 @@ def persist_scan(db: Session, repo_id: uuid.UUID, scan_id: uuid.UUID, result: Sc
                 file_count=len(result.files),
                 total_bytes=result.total_bytes,
                 scan_finished_at=_db_now(db),
+                scanned_at=_db_now(db),
             )
             .execution_options(synchronize_session=False)
         )
