@@ -226,3 +226,17 @@ def test_persist_failure_is_an_internal_error_and_keeps_old_results(db, repo):
     assert state(db, repo).error_code == "internal_error"
     assert list(db.scalars(select(File.path))) == ["old.py"]
     assert db.scalar(select(func.count()).select_from(File)) == 1
+
+
+def test_failing_to_record_a_failure_does_not_raise_and_still_cleans_up(db, repo, started, monkeypatch):
+    from app.services import scan_runner
+
+    scan_id, box = started
+    box.clone_exc = SandboxError(ErrorCode.TIMEOUT)
+
+    def boom(*a, **k):
+        raise RuntimeError("db is gone")
+
+    monkeypatch.setattr(scan_runner, "fail_scan", boom)
+    assert run_scan(db, box, repo.id, scan_id) == "failed"
+    assert box.calls[-1] == "cleanup"
