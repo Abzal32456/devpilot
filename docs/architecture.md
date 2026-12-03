@@ -48,9 +48,11 @@ name everywhere, so it is relaxed ONLY in `infra/docker-compose.override.yml` (d
 
 **Residual risks (known, accepted for the MVP):**
 - The cloner has internet access and, on a flat host network, reach to whatever is next to the Docker host (no egress
-  filter).
+  filter). Measured by `tests/sandbox_real/test_egress.py` (strict xfail); plan: `docs/egress-plan.md`. **Do not deploy
+  publicly until it is closed.**
 - The proxy filters by method and path, not by request body, and creating an exec instance passes (it can never be
   started). Protection against a privileged container rests only on the constant HostConfig in `sandbox.py`.
+  Options and recommendation: `docs/adr/0001-docker-api-access-for-the-sandbox.md` (owner decides).
 - The proxy itself runs as root inside its image (read-only, all caps dropped, internal network).
 
 ### Python / SQLAlchemy
