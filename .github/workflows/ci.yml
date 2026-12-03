@@ -79,6 +79,11 @@ jobs:
       AUTH_JWT_SECRET: ci-only-secret-0123456789abcdefghijklmnopqrstuv
     steps:
       - uses: actions/checkout@v4
+      # `up` (not `run --rm`) keeps the exited migrate container, so its logs survive for the failure step.
+      - name: Migrate a clean database (one-shot `migrate` service; must succeed before the smoke)
+        run: >-
+          docker compose -f infra/docker-compose.yml --profile app
+          up --build --exit-code-from migrate migrate
       - name: Real scan of octocat/Hello-World through worker -> docker-proxy -> Docker
         run: >-
           docker compose -f infra/docker-compose.yml --profile app
@@ -89,6 +94,11 @@ jobs:
           if docker compose -f infra/docker-compose.yml --profile app config | grep -E 'SANDBOX_STRICT_HOSTS: "?0'; then
             echo "SANDBOX_STRICT_HOSTS=0 found in the base compose"; exit 1
           fi
+      - name: Container states and logs of every service (only when something failed)
+        if: failure()
+        run: |
+          docker compose -f infra/docker-compose.yml --profile app ps -a
+          docker compose -f infra/docker-compose.yml --profile app logs --no-color --tail=200
       - if: always()
         run: docker compose -f infra/docker-compose.yml --profile app down -v
 
