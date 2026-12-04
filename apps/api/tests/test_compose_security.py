@@ -67,7 +67,7 @@ def test_beat_is_not_on_the_proxy_network_and_needs_only_redis():
     assert beat["networks"] if "networks" in beat else True
     assert "docker_proxy" not in beat.get("networks", [])
     assert "DOCKER_HOST" not in env_of(beat)
-    assert set(beat["depends_on"]) == {"redis"}
+    assert set(beat["depends_on"]) == {"redis", "migrate"}  # no Docker, no proxy: Redis + schema only
     assert beat["command"][:4] == ["celery", "-A", "app.tasks", "beat"]
 
 
@@ -177,3 +177,44 @@ def test_worker_concurrency_is_the_sandbox_ceiling_setting():
     command = SERVICES["worker"]["command"]
     value = command[command.index("-c") + 1]
     assert value == "${SANDBOX_MAX_CONCURRENT:-" + str(Settings().sandbox_max_concurrent) + "}"
+
+
+# --- migrations run ONCE, in the one-shot `migrate` service -----------------------------------------
+
+
+def test_migrate_is_a_one_shot_that_waits_for_a_healthy_postgres():
+    migrate = SERVICES["migrate"]
+    assert migrate["command"] == ["alembic", "upgrade", "head"]
+    assert migrate["restart"] == "no"
+    assert migrate["depends_on"] == {"postgres": {"condition": "service_healthy"}}
+    assert SERVICES["postgres"]["healthcheck"]["test"]  # the condition above needs one
+    assert migrate["build"] == SERVICES["api"]["build"]  # the same image as api/worker/beat
+
+
+@pytest.mark.parametrize("name", ["api", "worker", "beat"])
+def test_api_worker_and_beat_wait_for_migrate_to_complete_successfully(name):
+    deps = SERVICES[name]["depends_on"]
+    assert deps["migrate"] == {"condition": "service_completed_successfully"}
+
+
+def test_migrate_is_the_only_place_that_runs_alembic_upgrade():
+    holders = [n for n, s in SERVICES.items() if "alembic" in " ".join(map(str, s.get("command", [])))
+               or "alembic" in " ".join(map(str, s.get("entrypoint", [])))]
+    assert holders == ["migrate"]
+    dockerfile = (REPO_ROOT / "infra/docker/api.Dockerfile").read_text(encoding="utf-8")
+    cmd_lines = [ln for ln in dockerfile.splitlines() if ln.startswith(("CMD", "ENTRYPOINT"))]
+    assert cmd_lines and not any("alembic" in ln for ln in cmd_lines)  # no hidden second migration
+
+
+def test_migrate_is_on_the_default_network_only_and_hardened_like_beat():
+    migrate = SERVICES["migrate"]
+    assert "networks" not in migrate  # default network; in particular not docker_proxy
+    assert "DOCKER_HOST" not in env_of(migrate) and not volumes_of(migrate)
+    assert migrate["read_only"] is True and migrate["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in migrate["security_opt"]
+
+
+def test_the_dev_override_cannot_break_the_migrate_chain():
+    for name, svc in OVERRIDE["services"].items():
+        assert not {"command", "entrypoint", "depends_on", "profiles"} & set(svc), name
+    assert "migrate" not in OVERRIDE["services"]

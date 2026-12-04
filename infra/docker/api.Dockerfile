@@ -21,5 +21,6 @@ USER 1000:1000
 ENV PATH="/repo/.venv/bin:$PATH"
 WORKDIR /repo/apps/api
 EXPOSE 8000
-# Migrations run on start; fine for a single-instance MVP. (worker/beat override the command.)
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+# No migrations here: the compose service `migrate` runs `alembic upgrade head` once, before
+# api/worker/beat start. (worker/beat override the command.)
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

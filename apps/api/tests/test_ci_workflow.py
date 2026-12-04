@@ -37,6 +37,21 @@ def test_the_whole_stack_is_smoke_tested_on_linux_without_the_dev_override():
     assert "smoke_sandbox.py" in text and "docker-compose.override.yml" not in text
 
 
+def test_compose_smoke_migrates_first_and_dumps_states_and_all_logs_on_failure():
+    steps = CI["jobs"]["compose-smoke"]["steps"]
+    runs = [str(s.get("run", "")) for s in steps]
+    migrate_at = next(i for i, r in enumerate(runs) if "migrate" in r and "up --build" in r)
+    smoke_at = next(i for i, r in enumerate(runs) if "smoke_sandbox.py" in r)
+    assert migrate_at < smoke_at and "--exit-code-from migrate" in runs[migrate_at]
+    logs = [s for s in steps if "logs --no-color --tail=200" in str(s.get("run", ""))]
+    assert len(logs) == 1 and logs[0]["if"] == "failure()"
+    assert "--profile app ps -a" in logs[0]["run"]  # states first (exit codes), then logs of ALL services
+    last_line = logs[0]["run"].strip().splitlines()[-1]
+    assert last_line.endswith("--tail=200")  # no service names after it: ALL services
+    assert steps.index(logs[0]) < len(steps) - 1  # before the final `down -v`
+    assert "down -v" in runs[-1]
+
+
 def run_script(tmp_path, xml: str, *args: str):
     report = tmp_path / "r.xml"
     report.write_text(textwrap.dedent(xml), encoding="utf-8")

@@ -1,3 +1,256 @@
+# Dev infra: `docker compose -f infra/docker-compose.yml up -d postgres redis`
+# Full stack in containers: `pnpm up:app` (needs a filled .env; adds docker-compose.override.yml)
+#
+# SECURITY LAYOUT of the scanner (see docs/architecture.md):
+#   worker --(docker_proxy, internal network)--> docker-proxy --> /var/run/docker.sock
+#   The worker has NO docker.sock. Only docker-proxy mounts it, and it exposes an explicit allowlist
+#   of API sections. Clone containers run on the `clone` network (icc off); analyzers on `none`.
+name: devpilot
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: devpilot
+      POSTGRES_PASSWORD: devpilot
+      POSTGRES_DB: devpilot
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"  # 5433 to avoid clashing with a local Postgres on 5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devpilot -d devpilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # The ONLY place that runs `alembic upgrade head`. One-shot: api, worker and beat wait for it to
+  # finish successfully (service_completed_successfully), so no service ever sees an empty schema
+  # and nothing migrates concurrently. Default network only (no docker-proxy, no Redis needed).
+  migrate:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: infra/docker/api.Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+psycopg://devpilot:devpilot@postgres:5432/devpilot
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}  # Settings validates it even for alembic
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: infra/docker/api.Dockerfile
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+psycopg://devpilot:devpilot@postgres:5432/devpilot
+      REDIS_URL: redis://redis:6379/0
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}  # empty -> API refuses to start (min 32 chars)
+      CORS_ORIGINS: '["http://localhost:3000"]'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "8000:8000"
+
+  # ---- scanner -----------------------------------------------------------------------------
+  # The only service that touches /var/run/docker.sock. Documented exception to "non-root": the
+  # image runs haproxy as root; it is read-only, drops ALL capabilities and sits on an internal
+  # network that only the worker joins. It filters by method + path, NOT by request body.
+  docker-proxy:
+    profiles: ["app"]
+    image: tecnativa/docker-socket-proxy:0.3.0
+    environment:
+      # Explicit allowlist. "1" = allowed, "0" = denied. Anything not listed is denied by the proxy.
+      # Needed: create/start/wait/kill/logs/inspect/remove/list containers, create/list/remove
+      # volumes, ping, and INFO (the reaper reads the daemon's own clock from it).
+      CONTAINERS: "1"
+      VOLUMES: "1"
+      INFO: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "1"
+      DELETE: "1"
+      # Denied: exec into containers, building/pulling/pushing images, swarm, secrets, ...
+      EXEC: "0"
+      BUILD: "0"
+      IMAGES: "0"
+      NETWORKS: "0"
+      SWARM: "0"
+      SERVICES: "0"
+      TASKS: "0"
+      NODES: "0"
+      SECRETS: "0"
+      CONFIGS: "0"
+      PLUGINS: "0"
+      SYSTEM: "0"
+      SESSION: "0"
+      DISTRIBUTION: "0"
+      AUTH: "0"
+      COMMIT: "0"
+      GRPC: "0"
+      EVENTS: "0"
+    # The stock entrypoint writes its config into the image's (read-only) filesystem; render the
+    # same template into /tmp instead, so the root filesystem can stay read-only.
+    entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
-        sh -c "alembic upgrade head && celery -A app.tasks worker -l info -c ${SANDBOX_MAX_CONCURRENT:-2} --without-gossip"
+        sed 's/[$$]{BIND_CONFIG}/:2375/g' /usr/local/etc/haproxy/haproxy.cfg.template
+        > /tmp/haproxy.cfg && exec haproxy -W -db -f /tmp/haproxy.cfg
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker_proxy]
+    read_only: true
+    tmpfs: [/run, /tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # Compose only creates networks that a started service uses; the clone network is used by clone
+  # containers the worker starts later, so this idle container keeps it alive.
+  sandbox-net:
+    profiles: ["app"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [clone]
+    restart: unless-stopped
+
+  # Build-only services: they make `compose up --build` produce the sandbox images, then exit.
+  cloner-image:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: infra/docker/cloner.Dockerfile
+    image: devpilot-cloner:latest
+    entrypoint: ["true"]
+    network_mode: none
+    restart: "no"
+
+  analyzer-image:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: infra/docker/analyzer.Dockerfile
+    image: devpilot-analyzer:latest
+    entrypoint: ["true"]
+    network_mode: none
+    restart: "no"
+
+  worker:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: infra/docker/api.Dockerfile
+    command: ["celery", "-A", "app.tasks", "worker", "-l", "info", "-c", "${SANDBOX_MAX_CONCURRENT:-2}", "--without-gossip"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+psycopg://devpilot:devpilot@postgres:5432/devpilot
+      REDIS_URL: redis://redis:6379/0
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+      DOCKER_HOST: tcp://docker-proxy:2375
+      SANDBOX_CLONER_IMAGE: devpilot-cloner:latest
+      SANDBOX_ANALYZER_IMAGE: devpilot-analyzer:latest
+      SANDBOX_CLONE_NETWORK: devpilot-clone
+      SANDBOX_STRICT_HOSTS: "1"  # fail-safe; only docker-compose.override.yml (dev) may relax it
+      GITHUB_PREFLIGHT_TOKEN: ${GITHUB_PREFLIGHT_TOKEN:-}  # stays in the worker, never in a sandbox
+    networks: [default, docker_proxy]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      docker-proxy:
+        condition: service_started
+      sandbox-net:
+        condition: service_started
+      cloner-image:
+        condition: service_completed_successfully
+      analyzer-image:
+        condition: service_completed_successfully
+
+  # Scheduler: publishes periodic tasks (health heartbeat, reaper) to Redis. It starts nothing and
+  # needs no Docker access, hence NOT on docker_proxy (the reaper itself runs inside the worker).
+  beat:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: infra/docker/api.Dockerfile
+    command: ["celery", "-A", "app.tasks", "beat", "-l", "info", "-s", "/tmp/celerybeat-schedule"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+psycopg://devpilot:devpilot@postgres:5432/devpilot
+      REDIS_URL: redis://redis:6379/0
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: infra/docker/web.Dockerfile
+    environment:
+      API_URL: http://api:8000
+      AUTH_TRUST_HOST: "true"
+      AUTH_URL: http://localhost:3000
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+    depends_on:
+      - api
+    ports:
+      - "3000:3000"
+
+networks:
+  # Worker <-> docker-proxy only; `internal` = no route to the outside world.
+  docker_proxy:
+    internal: true
+  # Clone containers. Fixed name: sandbox.py refers to it. icc=false: clones cannot talk to each
+  # other. (Egress is NOT filtered: a clone container can reach the internet and, on a flat host
+  # network, things next to it. Documented residual risk.)
+  clone:
+    name: devpilot-clone
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+
+volumes:
+  pgdata:
