@@ -1,2 +1,5 @@
 *.sh text eol=lf
 *.Dockerfile text eol=lf
+# Generated files are compared byte-for-byte by tests/test_openapi_types_drift.py: same bytes on every OS.
+packages/shared-types/openapi.json text eol=lf
+packages/shared-types/src/api.d.ts text eol=lf

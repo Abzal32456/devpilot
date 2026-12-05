@@ -189,6 +189,15 @@ def test_a_failed_scan_is_visible_with_its_readable_error(client, db, alice, enq
     assert (body["status"], body["error_code"], body["error"]) == ("error", "too_large", "The repository is too large.")
 
 
+def test_repo_exposes_scanned_at_null_until_a_scan_has_stored_results(client, db, alice, enqueue_ok):
+    """The web UI keys its file list on (commit_sha, scanned_at): the field must be in the repo payload."""
+    repo = post_repo(client, alice).json()
+    assert "scanned_at" in repo and repo["scanned_at"] is None
+    scans.fail_scan(db, uuid.UUID(repo["id"]), uuid.UUID(repo["scan_id"]), ErrorCode.TOO_LARGE, "Too large.")
+    body = client.get(f"/api/repos/{repo['id']}", headers=alice).json()
+    assert body["scanned_at"] is None  # a failed first scan stored nothing
+
+
 # --- delete -------------------------------------------------------------------------------------
 
 

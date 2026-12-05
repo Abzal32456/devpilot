@@ -338,6 +338,18 @@
             ],
             "title": "Scan Started At"
           },
+          "scanned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned At"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -379,6 +391,7 @@
           "total_bytes",
           "scan_started_at",
           "scan_finished_at",
+          "scanned_at",
           "created_at"
         ],
         "title": "RepoOut",

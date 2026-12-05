@@ -1,5 +1,6 @@
 import type { User } from "@devpilot/shared-types";
 import Image from "next/image";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { auth, signOut } from "@/auth";
@@ -40,7 +41,12 @@ export default async function DashboardPage() {
       <Card>
         <CardHeader>
           <CardTitle>Welcome, {me?.name ?? session.user.login}</CardTitle>
-          <CardDescription>Repository scanning arrives in the next phase.</CardDescription>
+          <CardDescription>
+            <Link href="/repos" className="underline underline-offset-2">
+              Repositories
+            </Link>{" "}
+            — scan a repository and browse its files.
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex items-center gap-4">
           {session.user.image && (
