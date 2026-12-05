@@ -45,6 +45,7 @@ class RepoOut(BaseModel):
     total_bytes: int | None
     scan_started_at: datetime | None
     scan_finished_at: datetime | None
+    scanned_at: datetime | None  # when the stored files/results were saved (last SUCCESSFUL scan)
     created_at: datetime
 
 

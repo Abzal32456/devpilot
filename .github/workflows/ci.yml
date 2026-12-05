@@ -33,6 +33,12 @@ jobs:
       - name: Postgres + Redis from the project's own compose file
         run: docker compose -f infra/docker-compose.yml up -d --wait postgres redis
       - run: uv sync --frozen
+      # openapi-typescript regenerates packages/shared-types in the types drift test (test_openapi_types_drift)
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile --filter @devpilot/shared-types
       - run: uv run ruff check apps packages
       - name: Tests (everything except real-container tests)
         run: uv run pytest -m "not docker" --junitxml=junit-unit.xml

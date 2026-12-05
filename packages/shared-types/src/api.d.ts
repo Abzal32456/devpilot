@@ -262,6 +262,8 @@ export interface components {
             scan_id: string | null;
             /** Scan Started At */
             scan_started_at: string | null;
+            /** Scanned At */
+            scanned_at: string | null;
             /** Status */
             status: string;
             /** Total Bytes */

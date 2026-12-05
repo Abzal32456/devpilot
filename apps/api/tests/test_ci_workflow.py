@@ -32,6 +32,18 @@ def test_skipping_docker_tests_is_impossible_in_ci():
     assert "ci_assert_no_skips.py junit-unit.xml" in steps_text("lint-and-unit")
 
 
+def test_unit_job_has_what_the_types_drift_test_needs():
+    """test_openapi_types_drift runs pnpm + openapi-typescript; without them it would fail (never skip)."""
+    steps = CI["jobs"]["lint-and-unit"]["steps"]
+    uses = [str(s.get("uses", "")) for s in steps]
+    assert any(u.startswith("pnpm/action-setup@") for u in uses)
+    assert any(u.startswith("actions/setup-node@") for u in uses)
+    install = "pnpm install --frozen-lockfile --filter @devpilot/shared-types"
+    assert install in steps_text("lint-and-unit")
+    runs = [str(s.get("run", "")) for s in steps]
+    assert next(i for i, r in enumerate(runs) if install in r) < next(i for i, r in enumerate(runs) if "pytest" in r)
+
+
 def test_the_whole_stack_is_smoke_tested_on_linux_without_the_dev_override():
     text = steps_text("compose-smoke")
     assert "smoke_sandbox.py" in text and "docker-compose.override.yml" not in text

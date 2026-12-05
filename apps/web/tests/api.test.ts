@@ -58,4 +58,19 @@ describe("apiFetch", () => {
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(503);
   });
+
+  it("uses the API's unified error message and code", async () => {
+    authMock.mockResolvedValue(session);
+    fetchMock.mockResolvedValue(
+      Response.json({ error: { code: "not_found", message: "Repository not found." } }, { status: 404 }),
+    );
+    const err = await apiFetch("/api/repos/x").catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 404, code: "not_found", message: "Repository not found." });
+  });
+
+  it("returns undefined for 204", async () => {
+    authMock.mockResolvedValue(session);
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(apiFetch("/api/repos/x", { method: "DELETE" })).resolves.toBeUndefined();
+  });
 });
