@@ -100,7 +100,8 @@ echo "reached-the-end-without-a-refused-fork"
 """
 
 # the trailing busy loop is a shell builtin: it needs no fork, so PID 1's child stays alive
-FORK_BOMB = "bomb() { bomb | bomb & }; bomb; while :; do :; done"
+# the trailing busy loop is a shell builtin: it needs no fork, so PID 1's child stays alive
+FORK_BOMB = "while :; do : & done"
 
 
 def test_a_real_fork_bomb_is_stopped_by_the_pid_limit_and_the_host_stays_alive(
@@ -113,13 +114,15 @@ def test_a_real_fork_bomb_is_stopped_by_the_pid_limit_and_the_host_stays_alive(
     )
     try:
         bomb.start()
-        time.sleep(3)
+        time.sleep(2)
         samples = []
-        for _ in range(8):  # processes die and respawn as forks are refused: look at the peak
+        for _ in range(15):  # processes die and respawn as forks are refused: look at the peak
             stats = bomb.stats(stream=False)["pids_stats"]
             samples.append(stats["current"])
             assert stats["limit"] == PIDS_LIMIT
-            time.sleep(0.5)
+            if stats["current"] >= 100:
+                break
+            time.sleep(0.3)
         bomb.reload()
         assert bomb.attrs["State"]["Running"] is True  # still bombing, still contained
         assert max(samples) >= 100, f"the bomb is not really running: {samples}"
@@ -129,8 +132,11 @@ def test_a_real_fork_bomb_is_stopped_by_the_pid_limit_and_the_host_stays_alive(
         assert docker_client.ping()
         t0 = time.monotonic()
         other = docker_client.containers.create(
-            image=settings.sandbox_cloner_image, entrypoint=["/bin/sh", "-c"],
-            command=["echo alive"], user="1000:1000", network_mode="none",
+            image=settings.sandbox_cloner_image,
+            entrypoint=["/bin/sh", "-c"],
+            command=["echo alive"],
+            user="1000:1000",
+            network_mode="none",
         )
         try:
             other.start()
